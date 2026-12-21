@@ -51,3 +51,27 @@ WaveRange 保留稳定的选区行 ID 集合和半开时间范围，BlockClip �
 当前主程序 main.ts 负责 DOM 与临时交互状态；信号属性组件通过回调发出编辑命令，导出对话框仅读取 Project 快照。renderDocument 生成完整 SVG 和尺寸，PNG 使用同一 SVG 栅格化。时间裁剪不改变工程 duration，自动裁尾仅是启发式建议；持久化仍使用 version 1。后续标注需独立数据模型、版本迁移、全局时间变换和共享渲染，不应直接存储屏幕像素。
 
 维护入口见 AGENTS.md，新增运行时模块时更新 standalone.mjs 的依赖顺序和导出名。
+
+## Phase 3.2 — Persistent markers
+
+- Project v2 adds a separate markers array with stable IDs: cursor and note
+  have one integer tick; arrow has two ordered integer ticks. Blank labels use
+  automatic captions. The parser accepts v1 by adding an empty marker array.
+- core/markers.ts owns marker edits and the absolute timeline transform. An
+  insertion shifts points at or after its boundary; deletion clamps swallowed
+  points to the boundary, shifts following points and removes collapsed arrows.
+  Signal blocks and their clipboard are intentionally separate from markers.
+- interaction/marker-gesture.ts converts the snap settings and logical pointer
+  coordinates into placement, translation and endpoint resize operations.
+  main.ts manages a single History transaction per pointer gesture; the
+  original project snapshot is used for preview and the final commit.
+- renderer/markers.ts is shared by the scrollable editor and document export.
+  Each marker has its own lane, so signal row indices remain unchanged.
+  Reference lines span the signals; document cropping excludes marker lanes
+  outside the selected time range. Markers are rendered as SVG paths and text,
+  not editor overlays or raster images.
+- components/marker-properties.ts manages labels and exact tick coordinates
+  independently of signal properties. The standalone build registry includes
+  all three runtime modules and their dependencies.
+- Time Break is deferred: it needs a separate piecewise logical-to-display
+  coordinate mapping used consistently by grid, hit testing, and rendering.

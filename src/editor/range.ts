@@ -1,4 +1,5 @@
 import { copyRange, pasteRange, repeatRange, clearRange, expand, updateSignal, setRange, valueAt, normalize, type LogicValue, type Transition, type WaveClip, type Project, type Signal } from '../core/model.js';
+import { transformMarkers } from '../core/markers.js';
 export interface WaveRange {
     id: string;
     start: number;
@@ -143,5 +144,5 @@ export function editTime(project: Project, start: number, length: number, operat
     if (operation === 'delete' && (start + length > project.duration || length === project.duration))
         throw new Error('Keep at least one tick of the project');
     const edit = operation === 'insert' ? insertTime : deleteTime;
-    return { ...project, duration: project.duration + (operation === 'insert' ? length : -length), signals: project.signals.map(s => s.type === 'clock' ? s : s.type === 'digital' ? { ...s, transitions: edit(s.transitions, start, length) } : { ...s, transitions: edit(s.transitions, start, length) }) };
+    return { ...project, duration: project.duration + (operation === 'insert' ? length : -length), markers: transformMarkers(project.markers, start, length, operation), signals: project.signals.map(s => s.type === 'clock' ? s : s.type === 'digital' ? { ...s, transitions: edit(s.transitions, start, length) } : { ...s, transitions: edit(s.transitions, start, length) }) };
 }

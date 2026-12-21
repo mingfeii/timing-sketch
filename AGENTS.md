@@ -65,7 +65,10 @@ Maintain clear user-facing shortcuts and update README + ROADMAP after changing
 interaction. Prioritize quick drafting, undo correctness, compatibility,
 and clean document export. No HDL simulation or external services.
 
-Phase 3.1 document preview and export are implemented; Phase 3.2 will add
-persistent reference cursors, annotations and timing arrows, with validated
-serialization and behavior on global time insert/delete. Time breaks require
-a separate logical-to-display transform and are intentionally later.
+Phase 3.1 document preview and export are implemented. Phase 3.2 adds
+core/markers.ts, interaction/marker-gesture.ts,
+renderer/markers.ts, and components/marker-properties.ts. Project v2
+stores persistent annotations independently of signals; v1 migration
+and global time editing must remain covered by regression tests.
+Keep marker placement and movement in one history transaction; use shared
+geometry for editor and document export. Time Break remains a separate task.

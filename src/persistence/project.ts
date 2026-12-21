@@ -1,10 +1,12 @@
 import { blank, normalize, type Project, type Signal, type LogicValue } from '../core/model.js';
-const KEY = 'timingsketch.project.v1';
+import type { Marker } from '../core/markers.js';
+const KEY = 'timingsketch.project.v2';
+const LEGACY_KEY = 'timingsketch.project.v1';
 const obj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 const integer = (v: unknown, min = 0): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= min;
 export function parseProject(text: string): Project {
     const p: unknown = JSON.parse(text);
-    if (!obj(p) || p.version !== 1 || typeof p.title !== 'string' || !integer(p.duration, 1) || !Array.isArray(p.signals))
+    if (!obj(p) || (p.version !== 1 && p.version !== 2) || typeof p.title !== 'string' || !integer(p.duration, 1) || !Array.isArray(p.signals))
         throw new Error('Invalid or unsupported project');
     const duration = p.duration;
     const ids = new Set<string>();
@@ -29,11 +31,26 @@ export function parseProject(text: string): Project {
             return { ...base, type: 'digital', transitions: normalize(transitions.map(t => ({ ...t, value: t.value as LogicValue }))) };
         return { ...base, type: 'bus', transitions: normalize(transitions) };
     });
-    return { ...blank(), title: p.title, duration: p.duration, signals };
+    const rawMarkers = p.version === 1 ? [] : p.markers;
+    if (!Array.isArray(rawMarkers)) throw new Error('Invalid marker list');
+    const markers: Marker[] = rawMarkers.map((m: unknown): Marker => {
+        if (!obj(m) || typeof m.id !== 'string' || !m.id || ids.has(m.id) || typeof m.label !== 'string' || m.label.length > 500)
+            throw new Error('Invalid marker');
+        ids.add(m.id);
+        const base = { id: m.id, label: m.label };
+        if (m.type === 'arrow') {
+            if (!integer(m.start) || !integer(m.end) || m.start >= m.end || m.end > duration) throw new Error('Invalid timing arrow');
+            return { ...base, type: 'arrow', start: m.start, end: m.end };
+        }
+        if ((m.type !== 'cursor' && m.type !== 'note') || !integer(m.time) || m.time > duration)
+            throw new Error('Invalid marker time');
+        return { ...base, type: m.type, time: m.time };
+    });
+    return { ...blank(), title: p.title, duration: p.duration, signals, markers };
 }
 export function restore(): Project | null {
     try {
-        const data = localStorage.getItem(KEY);
+        const data = localStorage.getItem(KEY) ?? localStorage.getItem(LEGACY_KEY);
         return data ? parseProject(data) : null;
     }
     catch {

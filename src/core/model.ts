@@ -1,3 +1,4 @@
+import type { Marker } from './markers.js';
 export const TICKS = 16;
 export type LogicValue = '0' | '1' | 'X' | 'Z';
 export interface Transition<V extends string> {
@@ -25,10 +26,11 @@ export interface ClockSignal extends Base {
 }
 export type Signal = DigitalSignal | BusSignal | ClockSignal;
 export interface Project {
-    version: 1;
+    version: 2;
     title: string;
     duration: number;
     signals: Signal[];
+    markers: Marker[];
 }
 export const uid = () => crypto.randomUUID();
 export function newSignal(type: Signal['type'], name: string): Signal {
@@ -40,7 +42,7 @@ export function newSignal(type: Signal['type'], name: string): Signal {
     return { ...base, type, transitions: [{ time: 0, value: '0' }] };
 }
 export function blank(): Project {
-    return { version: 1, title: 'Untitled', duration: 16 * TICKS, signals: [] };
+    return { version: 2, title: 'Untitled', duration: 16 * TICKS, signals: [], markers: [] };
 }
 export function normalize<V extends string>(input: readonly Transition<V>[]): Transition<V>[] {
     const sorted = new Map<number, V>();

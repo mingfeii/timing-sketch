@@ -74,3 +74,19 @@ npm.cmd run test:e2e
 
 现阶段 Waveform、编辑命令、导出、持久化、界面组件使用模块化原生 TypeScript + SVG。
 保留严格类型检查与稀疏整数 tick 数据结构；不引入大型框架迁移或后端。
+
+## Phase 3.2 — Timing annotations
+
+- Open **Mark** and select Reference line, Text note, or Timing arrow. Click the
+  waveform at a snapped time, or drag horizontally for an arrow.
+- Reference lines cross the signal region; notes and arrows use separate lanes
+  below the signals. A new marker is selected and the editor returns to Select.
+- Press M to place another marker of the last-used type.
+- Drag a marker lane to move it, or drag an arrow endpoint to change its duration.
+  Select its lane or its label in the left list to edit exact cycle coordinates and
+  text in Properties. An empty arrow label automatically shows its interval.
+- Delete removes a selected marker; undo/redo covers placement, movement, editing
+  and removal. Markers follow global time insertion/deletion.
+- JSON v2 includes markers; v1 projects and autosaves can still be opened.
+  Document preview, SVG and PNG share the same marker rendering.
+- Time Break is not yet implemented.

@@ -656,3 +656,26 @@ dialog h3 {
         grid-template-columns: repeat(2,minmax(0,1fr));
     }
 }
+/* Persistent timing annotations: same lane geometry as signals. */
+:root { --marker-ink: #9a4c23; --marker-selection: #fbefe4; }
+[data-theme=dark] { --marker-ink: #f0ad79; --marker-selection: #42332c; }
+.marker-row {
+    height: 64px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px 0 25px;
+    cursor: pointer;
+    user-select: none;
+    color: var(--marker-ink);
+}
+.marker-row.selected { background: var(--marker-selection); box-shadow: inset 3px 0 var(--marker-ink); }
+.marker-row button { padding: 3px; color: var(--muted); opacity: 0; }
+.marker-row:hover button, .marker-row.selected button { opacity: 1; }
+.marker-lane, .marker-reference, .marker-placement, .marker-selected { pointer-events: none; }
+.marker-reference, .marker-placement { fill: none; stroke: var(--marker-ink); stroke-width: 1.2; stroke-dasharray: 5 4; opacity: .8; }
+.marker-arrow, .marker-anchor { fill: none; stroke: var(--marker-ink); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.marker-text { fill: var(--marker-ink); font: 12px monospace; }
+.marker-selected { fill: var(--marker-selection); opacity: .55; }
+.wave-svg.mark { cursor: crosshair; }

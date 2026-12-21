@@ -1,5 +1,9 @@
 import { TICKS, blank, sample, newSignal, uid, updateSignal, expand, valueAt, setRange, setSegment, moveTransition, insertTransition, deleteTransition, type Signal, type Project, type LogicValue } from './core/model.js';
 import { History } from './editor/history.js';
+import { markerLabel, putMarker, removeMarker, type Marker, type MarkerType } from './core/markers.js';
+import { renderMarkers, markerTypeLabel } from './renderer/markers.js';
+import { renderMarkerProperties } from './components/marker-properties.js';
+import { createMarkerGesture, editMarkerGesture, previewMarker, type MarkerGesture } from './interaction/marker-gesture.js';
 import { rangeIds, makeRange, captureBlock, blockTargets, pasteBlock, eraseBlock, moveBlock, setBlockLevel, editTime, type WaveRange, type BlockClip } from './editor/range.js';
 import { makePorts } from './core/ports.js';
 import { ROW, DEFAULT_SCALE, DEFAULT_SNAP, MIN_SCALE, MAX_SCALE, timeAt, snapTick, zoomAround, nearestEdge, edgeTarget } from './interaction/coordinates.js';
@@ -13,10 +17,11 @@ get('app').innerHTML = layout();
 const svg = document.getElementById('wave-svg') as unknown as SVGSVGElement, axis = document.getElementById('axis-svg') as unknown as SVGSVGElement;
 const scroll = get('scroll'), spacer = get('canvas-spacer'), inner = get('signal-inner'), props = get('properties'), menu = get('menu'), title = get<HTMLInputElement>('title');
 // Ephemeral editor state. Only History.current is serialized.
-type Mode = 'select' | 'edge' | 'draw' | 'pan';
+type Mode = 'select' | 'edge' | 'draw' | 'pan' | 'mark';
 let mode: Mode = 'draw';
 let scale = DEFAULT_SCALE;
 let selected: string | null = null;
+let selectedMarker: string | null = null, markerTool: MarkerType = 'cursor';
 let snap = DEFAULT_SNAP;
 let pointerTick: number | null = null;
 let space = false;
@@ -36,7 +41,7 @@ function toast(message: string) {
 }
 function modeSet(m: Mode) {
     mode = m;
-    for (const name of ['select', 'edge', 'draw', 'pan'])
+    for (const name of ['select', 'edge', 'draw', 'pan', 'mark'])
         get(name).classList.toggle('active', name === mode);
     svg.setAttribute('class', 'wave-svg ' + m);
     get('mode-status').textContent = m === 'draw' ? 'Draw · drag to paint' : m === 'select' ? 'Select · drag to select; Alt+drag to move' : m === 'edge' ? 'Edge · drag transitions' : 'Pan · drag canvas';
@@ -44,12 +49,13 @@ function modeSet(m: Mode) {
         range = null;
         cursor = null;
     }
+    if (m === 'mark') get('mode-status').textContent = 'Mark: ' + markerTool + ' — click or drag to place';
     renderCanvas();
 }
 // Viewport rendering: scrolling never mutates the project.
 function renderCanvas() {
     spacer.style.width = Math.max(scroll.clientWidth, Math.ceil(p().duration * scale)) + 'px';
-    spacer.style.height = Math.max(scroll.clientHeight, p().signals.length * ROW) + 'px';
+    spacer.style.height = Math.max(scroll.clientHeight, (p().signals.length + p().markers.length) * ROW) + 'px';
     const w = scroll.clientWidth, h = scroll.clientHeight, from = scroll.scrollLeft / scale, to = Math.min(p().duration, from + w / scale);
     svg.setAttribute('width', String(w));
     svg.setAttribute('height', String(h));
@@ -59,16 +65,30 @@ function renderCanvas() {
     axis.setAttribute('viewBox', '0 0 ' + w + ' 37');
     axis.innerHTML = grid(from, to, scale, 37).labels;
     inner.style.transform = 'translateY(' + (-scroll.scrollTop) + 'px)';
-    get('empty').classList.toggle('hidden', p().signals.length !== 0);
+    svg.insertAdjacentHTML('beforeend', renderMarkers(p(), from, to, scale, scroll.scrollTop, h, selectedMarker));
+    if (drag?.kind === 'marker' && drag.gesture.action === 'create' && drag.latest.type === 'arrow') {
+        const x1 = (drag.latest.start - from) * scale, x2 = (drag.latest.end - from) * scale;
+        svg.insertAdjacentHTML('beforeend', '<path class="marker-placement" d="M '+x1+' 0 V '+h+' M '+x2+' 0 V '+h+' M '+x1+' 12 H '+x2+'"/>');
+    }
+    get('empty').classList.toggle('hidden', p().signals.length + p().markers.length !== 0 || mode === 'mark');
     get('zoom-reset').textContent = Math.round(scale / DEFAULT_SCALE * 100) + '%';
     get('count-status').textContent = p().signals.length + ' signals · ' + Number((p().duration / TICKS).toFixed(2)) + ' cycles';
     get<HTMLButtonElement>('repeat').disabled = mode !== 'select' || !range;
-    get('selection-status').textContent = (signal()?.name ?? '—') + (range ? ' · ' + rangeIds(range).length + ' row(s) · ' + range.start / TICKS + '–' + range.end / TICKS + ' cycles' : '');
+    get('selection-status').textContent = (p().markers.find(m => m.id === selectedMarker) ? markerTypeLabel(p().markers.find(m => m.id === selectedMarker)!) : signal()?.name ?? '—') + (range ? ' · ' + rangeIds(range).length + ' row(s) · ' + range.start / TICKS + '–' + range.end / TICKS + ' cycles' : '');
 }
 function renderList() {
     inner.innerHTML = p().signals.map(s => '<div class="signal-row ' + (s.id === selected ? 'selected' : '') + '" draggable="true" data-id="' + esc(s.id) + '"><span class="grip">⠿</span><div class="signal-detail"><div class="signal-name">' + esc(s.name) + '</div><div class="signal-type">' + s.type + '</div></div><button data-delete="' + esc(s.id) + '" title="Delete signal">×</button></div>').join('');
+    inner.insertAdjacentHTML('beforeend', p().markers.map(m => '<div class="marker-row '+(m.id===selectedMarker?'selected':'')+'" data-marker-row="'+esc(m.id)+'"><div class="signal-detail"><div class="signal-name">'+esc(markerLabel(m))+'</div><div class="signal-type">'+markerTypeLabel(m)+'</div></div><button data-marker-delete="'+esc(m.id)+'" title="Delete marker">×</button></div>').join(''));
 }
 function renderProps() {
+    const marker = p().markers.find(m => m.id === selectedMarker);
+    if (marker) {
+        renderMarkerProperties(props, marker, {
+            update: m => { try { apply(putMarker(p(), m)); } catch (error) { toast(String(error)); renderProps(); } },
+            remove: () => deleteMarker(marker.id), refresh: renderProps
+        });
+        return;
+    }
     const current = signal();
     renderSignalProperties(props, current, {
         add: addMenu,
@@ -88,6 +108,7 @@ function renderProps() {
     });
 }
 function refresh() {
+    if (!p().markers.some(m => m.id === selectedMarker)) selectedMarker = null;
     title.value = p().title;
     if (!signal()) {
         selected = null;
@@ -108,14 +129,32 @@ function apply(next: Project) {
     refresh();
 }
 function choose(id: string | null) {
-    if (selected === id)
+    if (selected === id && !selectedMarker)
         return;
+    selectedMarker = null;
     selected = id;
     range = null;
     cursor = null;
     renderList();
     renderProps();
     renderCanvas();
+}
+function chooseMarker(id: string) {
+    selectedMarker = id; selected = null; range = null; cursor = null;
+    renderList(); renderProps(); renderCanvas();
+}
+function deleteMarker(id: string) {
+    if (selectedMarker === id) selectedMarker = null;
+    apply(removeMarker(p(), id));
+}
+function revealMarker(id: string) {
+    const index = p().markers.findIndex(m => m.id === id);
+    if (index >= 0) {
+        const y = (p().signals.length + index) * ROW;
+        if (y < scroll.scrollTop || y + ROW > scroll.scrollTop + scroll.clientHeight)
+            scroll.scrollTop = Math.max(0, y + ROW - scroll.clientHeight);
+        renderCanvas();
+    }
 }
 function remove(id: string) {
     if (selected === id) {
@@ -127,6 +166,7 @@ function remove(id: string) {
 }
 function duplicate(s: Signal) {
     const copy = { ...structuredClone(s), id: uid(), name: s.name + '_copy' };
+    selectedMarker = null;
     selected = copy.id;
     range = null;
     cursor = null;
@@ -134,6 +174,7 @@ function duplicate(s: Signal) {
 }
 function add(type: Signal['type']) {
     const s = newSignal(type, type === 'clock' ? 'clk_' + (p().signals.length + 1) : type === 'bus' ? 'data_' + (p().signals.length + 1) : 'signal_' + (p().signals.length + 1));
+    selectedMarker = null;
     selected = s.id;
     range = null;
     cursor = null;
@@ -228,6 +269,11 @@ type Drag = {
     clip: BlockClip;
     last: number;
 } | {
+    kind: 'marker';
+    original: Project;
+    gesture: MarkerGesture;
+    latest: Marker;
+} | {
     kind: 'pan';
     x: number;
     y: number;
@@ -280,6 +326,12 @@ function updateDrag(x: number, y: number) {
             catch { /* keep last valid preview */
             }
         }
+    }
+    else if (drag.kind === 'marker') {
+        const d = drag;
+        d.latest = previewMarker(d.gesture, tick, snap);
+        const next = putMarker(d.original, d.latest);
+        history.preview({...next, duration: Math.max(next.duration, p().duration)});
     }
     else if (drag.kind === 'bus') {
         const d = drag, end = snapTick(tick, snap), a = Math.min(d.start, end), b = end === d.start ? d.start + snap : Math.max(d.start, end);
@@ -350,6 +402,16 @@ svg.addEventListener('pointerdown', e => {
     const pos = point(e);
     if (e.button === 1 || space || mode === 'pan') {
         drag = { kind: 'pan', x: e.clientX, y: e.clientY, left: scroll.scrollLeft, top: scroll.scrollTop };
+    }
+    else if (e.button === 0 && (mode === 'mark' || p().markers[pos.row - p().signals.length])) {
+        const marker = mode === 'mark' ? undefined : p().markers[pos.row - p().signals.length];
+        const original = p();
+        const gesture = marker ? editMarkerGesture(marker, pos.tick, scale) : createMarkerGesture(markerTool, pos.tick, snap);
+        history.begin();
+        const latest = gesture.source;
+        history.preview(putMarker(original, latest));
+        drag = {kind: 'marker', original, gesture, latest};
+        chooseMarker(latest.id);
     }
     else if (e.button === 0) {
         const s = p().signals[pos.row];
@@ -438,6 +500,24 @@ function finish(cancel = false) {
     const current = drag, kind = current.kind;
     drag = null;
     lastPointer = null;
+    if (kind === 'marker') {
+        const discard = () => { history.cancel(); refresh(); };
+        const commit = (marker: Marker) => {
+            try {
+                history.preview(putMarker(current.original, marker));
+                history.commit(); autosave(p()); refresh();
+                if (current.gesture.action === 'create') {
+                    modeSet('select');
+                    revealMarker(marker.id);
+                }
+            } catch (error) { discard(); toast(String(error)); }
+        };
+        if (cancel) discard();
+        else if (current.gesture.action === 'create' && current.latest.type === 'note')
+            promptEdit('Note', current.latest.label, label => commit({...current.latest, label: label.slice(0,500)}), discard);
+        else commit(current.latest);
+        return;
+    }
     if (kind === 'bus') {
         const r = range;
         const discard = () => {
@@ -516,7 +596,13 @@ svg.addEventListener('pointerleave', () => {
 });
 svg.addEventListener('dblclick', e => {
     const pos = point(e), s = p().signals[pos.row];
-    if (s && mode === 'select')
+    const marker = p().markers[pos.row - p().signals.length];
+    if (marker) {
+        chooseMarker(marker.id);
+        get<HTMLInputElement>('marker-label')?.focus();
+        get<HTMLInputElement>('marker-label')?.select();
+    }
+    else if (s && mode === 'select')
         editBus(s, pos.tick);
 });
 // Commands shared by toolbar, context menu and keyboard shortcuts.
@@ -600,7 +686,8 @@ function repeatSelection(copies?: number) {
     input.select();
 }
 function deleteSelection() {
-    if (range) {
+    if (selectedMarker) deleteMarker(selectedMarker);
+    else if (range) {
         apply(eraseBlock(p(), range));
         range = null;
         renderCanvas();
@@ -659,6 +746,7 @@ function importPorts() {
             toast('No new supported ports found');
             return;
         }
+        selectedMarker = null;
         selected = signals[0]!.id;
         range = null;
         cursor = null;
@@ -754,6 +842,10 @@ inner.addEventListener('click', e => {
         remove(del.dataset.delete!);
         return;
     }
+    const markerDelete = el.closest<HTMLElement>('[data-marker-delete]');
+    if (markerDelete) { deleteMarker(markerDelete.dataset.markerDelete!); return; }
+    const markerRow = el.closest<HTMLElement>('[data-marker-row]');
+    if (markerRow) { chooseMarker(markerRow.dataset.markerRow!); return; }
     const row = el.closest<HTMLElement>('[data-id]');
     if (row)
         choose(row.dataset.id!);
@@ -788,6 +880,10 @@ inner.addEventListener('drop', e => {
 // Bind static controls after the markup has been installed.
 const click = (id: string, fn: () => void) => get(id).onclick = fn;
 click('add', () => addMenu(get('add')));
+click('mark', () => {
+    const r = get('mark').getBoundingClientRect();
+    showMenu(r.left,r.bottom+4, ([['Reference line','cursor'],['Text note','note'],['Timing arrow','arrow']] as [string, MarkerType][]).map(([label,type]) => [label, () => {markerTool=type; modeSet('mark');}]));
+});
 click('repeat', () => repeatSelection());
 click('time-edit', () => timeDialog());
 for (const m of ['draw', 'select', 'edge', 'pan'] as Mode[])
@@ -811,6 +907,7 @@ click('redo', () => {
 });
 function replace(next: Project) {
     history = new History(next);
+    selectedMarker = null;
     selected = null;
     range = null;
     cursor = null;
@@ -934,10 +1031,12 @@ document.addEventListener('keydown', e => {
         const i = p().signals.findIndex(s => s.id === selected);
         choose(p().signals[(i + (e.shiftKey ? -1 : 1) + p().signals.length) % p().signals.length]?.id ?? null);
     }
-    else if (key === 'delete' && selected) {
+    else if (key === 'delete' && (selected || selectedMarker)) {
         e.preventDefault();
         deleteSelection();
     }
+    else if (!mod && key === 'm')
+        modeSet('mark');
     else if (!mod && key === 'v')
         modeSet('select');
     else if (!mod && key === 'd')

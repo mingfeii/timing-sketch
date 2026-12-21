@@ -41,11 +41,13 @@
 
 ## Phase 3.2 — 时序标注
 
-- [ ] 持久化参考线 Cursor
-- [ ] 文字 Annotation，双向时间箭头 Arrow
-- [ ] 模型版本迁移与标注随时间列编辑同步
-- [ ] 导出包含标注，避免重叠和裁切
+- [x] 持久化参考线 Cursor
+- [x] 文字 Annotation，双向时间箭头 Arrow
+- [x] 模型版本迁移与标注随时间列编辑同步
+- [x] 导出包含标注，避免重叠和裁切
 - [ ] Time Break，使用独立逻辑时间到展示时间转换
+
+- [ ] Browser validation of marker placement, dragging and export (E2E test added).
 
 ## Phase 4 — 测试与优化
 

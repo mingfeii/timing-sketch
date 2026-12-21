@@ -4,17 +4,21 @@ import {posix} from 'node:path';
 // Build fails rather than silently accepting an unsupported import/export syntax.
 const modules = [
  ['core/model.js','TICKS uid newSignal blank normalize indexAt valueAt setRange setSegment moveTransition insertTransition deleteTransition copyRange pasteRange repeatRange clearRange updateSignal expand sample'],
+ ['core/markers.js','markerStart markerEnd markerLabel makeMarker putMarker removeMarker moveMarker resizeMarker transformMarkers'],
  ['core/ports.js','parsePorts makePorts'],
  ['editor/history.js','History'],
  ['editor/range.js','captureRange pasteClip eraseRange repeatClip rangeIds makeRange captureBlock blockTargets pasteBlock eraseBlock moveBlock setBlockLevel editTime'],
  ['interaction/coordinates.js','ROW DEFAULT_SCALE MIN_SCALE MAX_SCALE DEFAULT_SNAP timeAt snapTick cellAt zoomAround nearestEdge edgeTarget'],
  ['renderer/waveform.js','esc clockValue wave grid renderViewport renderEditOverlay'],
+ ['interaction/marker-gesture.js','createMarkerGesture editMarkerGesture previewMarker'],
+ ['renderer/markers.js','markerTypeLabel renderMarkers markerDocumentStyle'],
  ['persistence/project.js','parseProject restore autosave download save'],
  ['export/svg.js','suggestedDocumentEnd renderDocument toSVG'],
  ['export/png.js','pngDimensions toPNG'],
  ['components/export-dialog.js','exportDialogMarkup openExportDialog'],
  ['components/layout.js','layout'],
  ['components/signal-properties.js','renderSignalProperties'],
+ ['components/marker-properties.js','renderMarkerProperties'],
  ['main.js','']
 ];
 let program='const modules=Object.create(null);\n';

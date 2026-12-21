@@ -14,6 +14,8 @@ import { makeRange, captureBlock, blockTargets, pasteBlock, moveBlock, eraseBloc
 import { parsePorts, makePorts } from '../dist/core/ports.js';
 import { DEFAULT_SNAP } from '../dist/interaction/coordinates.js';
 import { renderEditOverlay } from '../dist/renderer/waveform.js';
+import {makeMarker, putMarker, removeMarker, moveMarker, resizeMarker} from '../dist/core/markers.js';
+import {createMarkerGesture, editMarkerGesture, previewMarker} from '../dist/interaction/marker-gesture.js';
 const base = [{ time: 0, value: '0' }, { time: 16, value: '1' }, { time: 48, value: '0' }];
 test('normalizes sorted unique transitions without redundant states', () => {
     assert.deepEqual(normalize([{ time: 16, value: '0' }, { time: 0, value: '0' }, { time: 16, value: '1' }, { time: 32, value: '1' }]), base.slice(0, 2));
@@ -78,7 +80,7 @@ test('clock generation, tick snapping and zoom anchor', () => {
 test('valid JSON round trip and malformed rejection', () => {
     const p = sample();
     assert.deepEqual(parseProject(JSON.stringify(p)), p);
-    assert.throws(() => parseProject(JSON.stringify({ ...p, version: 2 })));
+    assert.throws(() => parseProject(JSON.stringify({ ...p, version: 3 })));
     assert.throws(() => parseProject(JSON.stringify({ ...p, signals: [p.signals[0], p.signals[0]] })));
 });
 test('SVG exports entire project, retains labels as text, escapes markup', () => {
@@ -288,4 +290,93 @@ test('clock-only document keeps full duration; PNG dimensions are bounded', () =
     assert.deepEqual(pngDimensions(640, 480, 2), { width: 1280, height: 960 });
     assert.throws(() => pngDimensions(10000, 10000, 2));
     assert.throws(() => pngDimensions(8000, 9000, 1));
+});
+
+test('v1 project migrates to v2 and markers round-trip', () => {
+    const {markers, ...old} = sample();
+    const migrated = parseProject(JSON.stringify({...old, version: 1}));
+    assert.equal(migrated.version, 2);
+    assert.deepEqual(migrated.markers, []);
+    const cursor = makeMarker('cursor', 24);
+    const arrow = {...makeMarker('arrow', 8, 40), label: 'setup < hold'};
+    const p = putMarker(putMarker(migrated, cursor), arrow);
+    assert.deepEqual(parseProject(JSON.stringify(p)), p);
+    for (const bad of [
+        {...cursor, id: p.signals[0].id},
+        {...cursor, time: -1},
+        {...cursor, time: 1.25},
+        {...arrow, end: arrow.start},
+        {...arrow, end: p.duration + 1}
+    ]) {
+        assert.throws(() => parseProject(JSON.stringify({...p, markers: [bad]})));
+    }
+    assert.throws(() => parseProject(JSON.stringify({...p, markers: [cursor, cursor]})));
+});
+
+test('marker gestures snap, reverse arrow direction, resize and preserve duration', () => {
+    const create = createMarkerGesture('arrow', 33, 8);
+    const arrow = previewMarker(create, 9, 8);
+    assert.deepEqual([arrow.start, arrow.end], [8, 32]);
+    const move = editMarkerGesture(arrow, 20, 4);
+    assert.deepEqual([previewMarker(move, 28, 8).start, previewMarker(move, 28, 8).end], [16, 40]);
+    assert.deepEqual([moveMarker(arrow, -100).start, moveMarker(arrow, -100).end], [0, 24]);
+    const resize = editMarkerGesture(arrow, 32, 4);
+    assert.equal(previewMarker(resize, 48, 8).end, 48);
+    assert.equal(resizeMarker(arrow, 'end', 0).end, 9);
+    assert.equal(previewMarker(createMarkerGesture('cursor', 1, 8), 23, 8).time, 24);
+});
+
+test('marker changes form one undo operation and expand canvas when necessary', () => {
+    const h = new History(blank());
+    const original = h.current;
+    const mark = makeMarker('note', original.duration + 32);
+    h.begin();
+    h.preview(putMarker(original, mark));
+    h.preview(putMarker(original, {...mark, time: original.duration + 64, label: 'Data valid'}));
+    h.commit();
+    assert.equal(h.current.markers.length, 1);
+    assert.ok(h.current.duration >= original.duration + 64);
+    h.undo();
+    assert.deepEqual(h.current, original);
+    assert.equal(h.canUndo, false);
+    h.redo();
+    assert.equal(h.current.markers[0].label, 'Data valid');
+    h.apply(removeMarker(h.current, mark.id));
+    assert.deepEqual(h.current.markers, []);
+    h.undo();
+    assert.equal(h.current.markers[0].id, mark.id);
+});
+
+test('global time edit shifts points and arrow endpoints and removes collapsed arrows', () => {
+    const cursor = makeMarker('cursor', 16);
+    const arrow = makeMarker('arrow', 8, 40);
+    const inner = makeMarker('arrow', 16, 24);
+    const p = {...sample(), markers: [cursor, arrow, inner]};
+    const inserted = editTime(p, 16, 16, 'insert');
+    assert.equal(inserted.markers[0].time, 32);
+    assert.deepEqual([inserted.markers[1].start, inserted.markers[1].end], [8, 56]);
+    const deleted = editTime(p, 16, 16, 'delete');
+    assert.equal(deleted.markers[0].time, 16);
+    assert.deepEqual([deleted.markers[1].start, deleted.markers[1].end], [8, 24]);
+    assert.equal(deleted.markers.length, 2);
+    assert.deepEqual(editTime(inserted, 16, 16, 'delete').markers, p.markers);
+});
+
+test('document export includes marker text, arrow and reference line, omits editor decoration', () => {
+    const p = {...blank(), signals: [sample().signals[0]], markers: [
+        makeMarker('cursor', 16),
+        {...makeMarker('note', 200), label: '<Ready & valid>'},
+        makeMarker('arrow', 8, 40)
+    ]};
+    const image = renderDocument(p, {mono: true, transparent: true});
+    assert.equal(image.height, 40 + 4 * 64 + 12);
+    assert.match(image.svg, /class="marker-reference"/);
+    assert.match(image.svg, /class="marker-arrow"/);
+    assert.match(image.svg, /&lt;Ready &amp; valid&gt;/);
+    assert.match(image.svg, /2 cycles/);
+    assert.doesNotMatch(image.svg, /marker-selected|marker-placement/);
+    assert.equal(suggestedDocumentEnd(p), 200 + TICKS);
+    const crop = renderDocument(p, {from: 24, to: 48});
+    assert.match(crop.svg, /class="marker-arrow"/);
+    assert.doesNotMatch(crop.svg, /class="marker-reference"|Ready &amp; valid/);
 });
