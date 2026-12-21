@@ -23,6 +23,8 @@ TimingSketch 是为 FPGA、ASIC 和 RTL 工程师设计的轻量级时序图工�
 
 **普通使用者只需要一个文件：`TimingSketch.html`。**
 
+- 在线体验：[GitHub Pages](https://mingfeii.github.io/timing-sketch/)（首次部署成功后可用）。
+
 - 如果仓库已发布版本，请到 [GitHub Releases](https://github.com/mingfeii/timing-sketch/releases) 下载该 HTML 文件；尚无发布版本时可按下方「从源码运行」构建。
 - 双击 HTML，在现代 Edge、Chrome 或其他兼容浏览器中打开。
 - 无需安装 Node.js、无需联网、无需启动 Web 服务，也无需复制其他依赖。
@@ -34,7 +36,7 @@ TimingSketch 是为 FPGA、ASIC 和 RTL 工程师设计的轻量级时序图工�
 
 | 功能 | 说明 |
 | --- | --- |
-| Clock / Digital / Bus | 自动时钟、0/1/X/Z 逻辑电平、可编辑总线标签 |
+| Clock / Digital / Bus | 可设置分频、占空比及边沿相位的自动时钟，0/1/X/Z 逻辑电平，可批量填写总线 |
 | 鼠标绘制与编辑 | 点击切换、拖动涂画、边沿及总线边界调整 |
 | 波形块编辑 | 多信号矩形选区、复制粘贴、移动和批量重复 |
 | 时间与画布 | 自动扩展、固定信号列表与时间轴、缩放平移、全局插入/删除时间 |
@@ -92,7 +94,9 @@ CPOL=0、CPHA=0，MSB first，发送 `0xA5`、接收 `0x3C`。使用参考线标
 | `R` / `Ctrl+D` | 批量追加指定次数 / 追加一次相同区间 |
 | 选区右下角填充柄 | 向右拖动，预览连续重复 |
 | 选区顶部移动柄 / `Alt` + 拖动 | 平移波形块；`Shift` + 拖动强制重新框选 |
-| 左右方向键 | 将选区移动一个吸附单位；按住 `Shift` 为一周期 |
+| 左右方向键 | 将选区移动一个吸附单位 |
+| `Shift` + 左右方向键 | 平移选中整条信号（默认半周期，跟随 Snap） |
+| `B` — Fill Bus | 批量填充选中的 Bus 区间 |
 | `0` / `1` / `X` / `Z` / `I` | 修改选中的数字波形状态，I 反转 0/1 |
 | `Time…` | 在整个时间轴上插入/删除时间，非时钟信号与标注同步移动 |
 | `Ctrl+Z` / `Ctrl+Y` | 撤销 / 重做 |
@@ -102,6 +106,18 @@ CPOL=0、CPHA=0，MSB first，发送 `0xA5`、接收 `0x3C`。使用参考线标
 
 吸附可选择 1、1/2、1/4、1/8 周期；Off 表示最细的 1 tick（1/16 周期），不是浮点时间。
 
+#### 时钟对齐与 Bus 批量填充
+
+- 新建 Clock 默认上升沿位于整数周期，周期 0 即高电平开始。Period、High duty、Edge phase、Edge at phase 控制周期、占空比、边沿相位和上升/下降沿；Period=2 对应二分频。旧工程保留原时钟绘制方式，编辑时钟参数或相位时切换为周期相位对齐。
+- 选中信号行后，Shift+左右方向键整体移动 Clock、Digital 或 Bus；步长跟随 Snap（默认半周期）。数字与总线向右移动时保持初始值，向左移动超出零点的内容会被裁掉；时钟相位按周期循环。
+- Draw 模式拖出 Bus 区间，或 Select 模式框选后按 B / Fill Bus，选择 Word spacing（整个区间、半周期、整周期），输入：
+  - `d1:$` → d1、d2、d3……
+  - `D01:$` → D01、D02、D03……（保留补零）
+  - `1:$` → 1、2、3……
+  - `IDLE` 或 `0xFF` → 固定值；选半周期或整周期时，各字格仍保留独立边界。
+
+自动递增仅识别纯数字或英文字母加数字、并以 :$ 结尾的形式。最后不足一个字格时按选区边界截断，整次操作可撤销。
+
 ### 6. 工程保存与正式导出
 
 | 文件 | 用途 | 可继续编辑 |
@@ -110,7 +126,7 @@ CPOL=0、CPHA=0，MSB first，发送 `0xA5`、接收 `0x3C`。使用参考线标
 | `*.svg` | 技术文档的矢量图，保留文本元素 | 否 |
 | `*.png` | 普通图片，可选 1x、2x、3x、4x | 否 |
 
-**跨电脑继续工作：** 在公司点击 Save 保存 JSON，回家打开 TimingSketch，再点击 Open 载入同一工程即可。工程格式为 v2，兼容旧 v1 文件；撤销历史、选区和视口状态不在工程内。自动恢复仅依赖当前浏览器本地存储，不能代替跨设备的手动保存。
+**跨电脑继续工作：** 在公司点击 Save 保存 JSON，回家打开 TimingSketch，再点击 Open 载入同一工程即可。工程格式为 v3，兼容旧 v1/v2 文件；撤销历史、选区和视口状态不在工程内。自动恢复仅依赖当前浏览器本地存储，不能代替跨设备的手动保存。
 
 导出面板支持全图、自动裁剪尾部空白、选定时间区间或自定义起止时间。可选黑白/彩色、白色/透明背景，自动移除编辑网格和控制点，保留永久标注。长时间保持相同状态时，请按需要设置自定义导出范围。
 
@@ -180,6 +196,8 @@ Draw waveforms with the mouse instead of typing strings of 0s and 1s. Drafts and
 
 ### 1. Download and run
 
+- Try the [online editor](https://mingfeii.github.io/timing-sketch/) once GitHub Pages is deployed.
+
 **End users need just one file: `TimingSketch.html`.**
 
 - Download it from [GitHub Releases](https://github.com/mingfeii/timing-sketch/releases) when a release is available. If no release has been published, build it from source as described below.
@@ -193,7 +211,7 @@ An optional `TimingSketch.ico` provides a custom Windows shortcut icon. The appl
 
 | Feature | Description |
 | --- | --- |
-| Clock / Digital / Bus | Generated clock signals, 0/1/X/Z states, editable bus labels |
+| Clock / Digital / Bus | Generated clocks with divider, duty cycle and edge phase; 0/1/X/Z states; bulk bus fill |
 | Mouse-first editing | Click to toggle, drag to paint, adjust transitions and bus boundaries |
 | Waveform blocks | Multi-signal selection, copy/paste, move and repeat |
 | Timeline and canvas | Automatic extension, fixed signal list and timeline, zoom, pan, global time insertion/deletion |
@@ -251,7 +269,9 @@ These are manually designed timing diagrams, not RTL simulation results.
 | `R` / `Ctrl+D` | Append multiple copies / one copy of the selected interval |
 | Bottom-right fill handle | Drag right to preview repeated intervals |
 | Top move handle / `Alt` + drag | Move a waveform block; use `Shift` + drag to force a new selection |
-| Left/right arrows | Nudge by a snap step; hold `Shift` for one cycle |
+| Left/right arrows | Nudge the selected interval by a snap step |
+| `Shift` + left/right | Shift whole selected rows by one snap step (half cycle by default) |
+| `B` — Fill Bus | Bulk-fill selected bus intervals |
 | `0` / `1` / `X` / `Z` / `I` | Set selected digital states; I inverts 0/1 |
 | `Time…` | Insert/delete time globally; non-clock waveforms and markers shift together |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
@@ -261,6 +281,18 @@ These are manually designed timing diagrams, not RTL simulation results.
 
 Snap settings include 1, 1/2, 1/4 and 1/8 cycles. Off allows one-tick (1/16-cycle) precision rather than arbitrary floating-point time.
 
+#### Clock alignment and bulk bus filling
+
+- New clocks start on a rising edge at cycle 0. Period, High duty, Edge phase and Edge at phase control divider, duty, phase and rising/falling alignment. A period of 2 draws a divide-by-two clock. Legacy clocks retain their waveform until clock properties or phase are edited.
+- Shift+left/right shifts whole Clock, Digital or Bus rows by the snap step. Digital/bus rows hold their initial value when delayed and clip at zero when advanced; clock phase wraps modulo its period.
+- Drag a bus in Draw mode, or select an interval and press B / Fill Bus. Choose whole interval, half-cycle or full-cycle word spacing:
+  - `d1:$` → d1, d2, d3…
+  - `D01:$` → D01, D02, D03… (zero padding retained)
+  - `1:$` → 1, 2, 3…
+  - `IDLE` or `0xFF` → constant label; individual word boundaries remain in spaced modes.
+
+Only decimal numbers or ASCII letter prefixes followed by decimal numbers with the :$ suffix increment. A partial final word is clipped to the selection; the entire operation can be undone.
+
 ### 6. Projects and document export
 
 | File | Purpose | Editable in TimingSketch |
@@ -269,7 +301,7 @@ Snap settings include 1, 1/2, 1/4 and 1/8 cycles. Off allows one-tick (1/16-cycl
 | `*.svg` | Vector image for technical documents, retaining text elements | No |
 | `*.png` | Raster image at 1x, 2x, 3x or 4x | No |
 
-**Continue on another computer:** Save the JSON project, copy it to the other computer, and open it in TimingSketch. Project format v2 also accepts older v1 files. Undo history, selections and viewport state are not stored in the project. Local recovery depends on the current browser's storage and is not cross-device synchronization.
+**Continue on another computer:** Save the JSON project, copy it to the other computer, and open it in TimingSketch. Project format v3 also accepts older v1/v2 files. Undo history, selections and viewport state are not stored in the project. Local recovery depends on the current browser's storage and is not cross-device synchronization.
 
 The export dialog supports the full drawing, trailing-space trimming, a selection or a custom time range, along with color/monochrome and white/transparent backgrounds. Editing guides and handles are omitted while persistent annotations remain. For long holds, choose a custom export range if automatic trimming is too short.
 
@@ -328,3 +360,9 @@ npm run test:e2e
 ```
 
 Unit tests cover the data model, editing, history, annotations and export. Playwright test cases are present, but full automated browser acceptance is still in progress. For installed Edge, set `$env:PLAYWRIGHT_CHANNEL="msedge"` in PowerShell before running the E2E tests.
+
+
+## 发布 / Publishing
+
+- GitHub Pages: Settings → Pages → Source → GitHub Actions. Pushes to `main` build and deploy the standalone HTML after type and core tests pass.
+- GitHub Releases: push a version tag (e.g. `v0.1.0`) to build and publish `TimingSketch.html` and `TimingSketch.ico` as release assets.

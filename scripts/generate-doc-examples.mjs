@@ -25,7 +25,7 @@ const bitPoints = bits => [[0, '0'], ...Array.from(bits, (value, i) => [i + 1, v
 const clockPoints = [[0, '0']];
 for (let i = 0; i < 8; i++) clockPoints.push([i + 1.5, '1'], [i + 2, '0']);
 const spi = {
-    version: 2,
+    version: 3,
     title: 'SPI mode 0 - 8-bit transfer',
     duration: 11 * TICKS,
     signals: [

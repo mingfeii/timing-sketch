@@ -75,3 +75,26 @@ WaveRange 保留稳定的选区行 ID 集合和半开时间范围，BlockClip �
   all three runtime modules and their dependencies.
 - Time Break is deferred: it needs a separate piecewise logical-to-display
   coordinate mapping used consistently by grid, hit testing, and rendering.
+
+## Drafting refinements (project v3)
+
+Clock's optional periodic flag means phase identifies a rising/falling edge
+(selected by initial); the waveform extends periodically on both sides of
+that phase. Old v1/v2 clocks without the flag retain historical pre-phase hold.
+New clocks start high at phase zero. Explicit clock editing enables periodic
+alignment. The renderer and exporter share the same clock geometry.
+
+Bus transitions may carry an explicit boundary flag, representing an actual
+word boundary even if adjacent labels are identical. This differs from
+redundant digital transitions, which still coalesce. Copy, paste, repeat,
+time editing and serialization preserve these boundaries. v3 validates the
+new metadata while reading v1/v2 projects. core/signal-edits.ts holds bulk
+Bus fill and full-row shift; the parser recognizes only decimal sequences
+with optional ASCII prefix and :$ suffix. Left shifts clip at zero, while
+right shifts hold the original initial value; Clock phase wraps.
+
+Canvas SVG layers separate waveform geometry, markers, selection and mouse
+guide. Mouse hover only mutates the guide path. Drag updates are coalesced
+to animation frames and repeated identical snapped positions are skipped.
+Normalization avoids sorting already ordered input; history compares shared
+immutable rows before serializing changed ones.

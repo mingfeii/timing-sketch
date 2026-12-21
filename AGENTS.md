@@ -72,3 +72,10 @@ stores persistent annotations independently of signals; v1 migration
 and global time editing must remain covered by regression tests.
 Keep marker placement and movement in one history transaction; use shared
 geometry for editor and document export. Time Break remains a separate task.
+
+Project v3 adds explicit Bus word boundaries and periodic edge-aligned clocks;
+old v1/v2 clocks without periodic metadata must keep their original rendering.
+core/signal-edits.ts owns whole-row phase shifting and bulk Bus fill. Preserve
+word boundaries through all edit commands. Shift+Left/Right shifts full rows,
+unmodified Left/Right nudges a selected interval. Mouse guide changes must not
+rebuild waveform SVG geometry; retain the frame-coalesced preview path.

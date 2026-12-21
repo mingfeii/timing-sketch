@@ -136,7 +136,7 @@ function insertTime<V extends string>(list: readonly Transition<V>[], start: num
 }
 function deleteTime<V extends string>(list: readonly Transition<V>[], start: number, length: number): Transition<V>[] {
     const end = start + length;
-    return normalize([...list.filter(t => t.time < start), { time: start, value: valueAt(list, end) }, ...list.filter(t => t.time > end).map(t => ({ ...t, time: t.time - length }))]);
+    return normalize([...list.filter(t => t.time < start), { ...list.find(t => t.time === end), time: start, value: valueAt(list, end) }, ...list.filter(t => t.time > end).map(t => ({ ...t, time: t.time - length }))]);
 }
 export function editTime(project: Project, start: number, length: number, operation: 'insert' | 'delete'): Project {
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(length) || start < 0 || length < 1 || start > project.duration || !Number.isSafeInteger(project.duration + length))

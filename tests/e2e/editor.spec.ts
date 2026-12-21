@@ -59,7 +59,7 @@ test('draw bounded bus interval and repeat selected pattern', async ({ page }) =
     await expect(page.locator('#edit-dialog')).toBeVisible();
     await page.locator('#edit-value').fill('NEW');
     await page.getByRole('button', { name: 'Apply' }).click();
-    const bus = () => page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v2')!).signals[4].transitions);
+    const bus = () => page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v3')!).signals[4].transitions);
     expect(await bus()).toContainEqual({ time: 48, value: 'NEW' });
     expect(await bus()).toContainEqual({ time: 80, value: 'D3' });
     await page.locator('#select').click();
@@ -84,7 +84,7 @@ test('select interval, paste, clear, and drag edge with undo', async ({ page }) 
     await page.locator('#edge').click();
     const wave = page.locator('#wave-svg'), box = (await wave.boundingBox())!;
     const y = box.y + 2 * 64 + 32, x = (cycle: number) => box.x + cycle * 64;
-    const model = () => page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v2')!).signals[2].transitions);
+    const model = () => page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v3')!).signals[2].transitions);
     await page.mouse.move(x(2), y);
     await page.mouse.down();
     await page.mouse.move(x(3), y, { steps: 5 });
@@ -116,7 +116,7 @@ test('default guide and digital drawing use half-cycle edges', async ({ page }) 
     await page.mouse.move(box.x + 31, y);
     await expect(wave.locator('.pointer-line')).toHaveAttribute('d', /^M 32 0 V /);
     await page.mouse.click(box.x + 31, y);
-    const transitions = await page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v2')!).signals[2].transitions);
+    const transitions = await page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v3')!).signals[2].transitions);
     expect(transitions).toContainEqual({ time: 8, value: '1' });
     expect(transitions).toContainEqual({ time: 16, value: '0' });
 });
@@ -136,7 +136,7 @@ test('multi-signal rectangular selection, fill handle and nudge', async ({ page 
     await page.mouse.down();
     await page.mouse.move(handle.x + handle.width / 2 + 128, handle.y + handle.height / 2, { steps: 8 });
     await page.mouse.up();
-    const model = () => page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v2')!));
+    const model = () => page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v3')!));
     expect((await model()).signals[4].transitions).toContainEqual({ time: 64, value: 'D0' });
     await page.keyboard.press('ArrowRight');
     expect((await model()).signals[4].transitions).toContainEqual({ time: 72, value: 'D0' });
@@ -149,7 +149,7 @@ test('insert time column and import RTL declarations', async ({ page }) => {
     await page.locator('#time-start').fill('2');
     await page.locator('#time-length').fill('0.5');
     await page.locator('#time-dialog').getByRole('button', { name: 'Apply' }).click();
-    const model = () => page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v2')!));
+    const model = () => page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v3')!));
     expect((await model()).signals[2].transitions[1].time).toBe(40);
     await page.locator('#add').click();
     await page.getByRole('button', { name: 'Import RTL ports…' }).click();
@@ -168,7 +168,7 @@ test('free tick edge edit and right-edge paint extends duration', async ({ page 
     await page.mouse.down();
     await page.mouse.move(box.x + 140, y, { steps: 4 });
     await page.mouse.up();
-    const model = () => page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v2')!));
+    const model = () => page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v3')!));
     expect((await model()).signals[2].transitions[1].time).toBe(35);
     await page.locator('#draw').click();
     await page.locator('#scroll').evaluate(el => el.scrollLeft = el.scrollWidth);
@@ -196,14 +196,14 @@ test('select from a real transition on the guide without resizing pulse', async 
     await page.keyboard.press('Control+c');
     await page.mouse.click(box.x + 320, y);
     await page.keyboard.press('Control+v');
-    const model = await page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v2')!));
+    const model = await page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v3')!));
     expect(model.signals[2].transitions[1].time).toBe(32);
 });
 
 test('persistent markers use snap, inspector, undo and document preview', async ({page}) => {
     await page.goto('/');
     const wave = page.locator('#wave-svg');
-    const marks = () => page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v2')!).markers);
+    const marks = () => page.evaluate(() => JSON.parse(localStorage.getItem('timingsketch.project.v3')!).markers);
     await page.locator('#mark').click();
     await page.getByRole('button', {name:'Reference line', exact:true}).click();
     let box = (await wave.boundingBox())!;
@@ -241,4 +241,38 @@ test('persistent markers use snap, inspector, undo and document preview', async 
     expect(svg).toContain('Read latency');
     expect(svg).toContain('Sample data');
     expect(svg).toContain('class="marker-reference"');
+});
+
+test('clock phase and whole-row shift; bus fill dialog supports half-cycle sequences', async ({page}) => {
+    await page.goto('/');
+    const wave=page.locator('#wave-svg');
+    const model=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('timingsketch.project.v3')!));
+    await page.locator('.signal-row').filter({hasText:'clk'}).click();
+    await page.locator('#period').fill('2');
+    await page.locator('#period').press('Tab');
+    expect((await model()).signals[0].initial).toBe('1');
+    expect((await model()).signals[0].period).toBe(32);
+    await page.locator('.signal-row').filter({hasText:'s_valid'}).click();
+    await page.keyboard.press('Shift+ArrowRight');
+    expect((await model()).signals[2].transitions[1].time).toBe(40);
+    await page.keyboard.press('Control+z');
+    expect((await model()).signals[2].transitions[1].time).toBe(32);
+    await page.locator('#select').click();
+    const box=(await wave.boundingBox())!;
+    await page.mouse.move(box.x+128,box.y+4*64+20);
+    await page.mouse.down();
+    await page.mouse.move(box.x+256,box.y+4*64+20,{steps:8});
+    await page.mouse.up();
+    await page.locator('#bus-fill').click();
+    await page.locator('#edit-value').fill('d1:$');
+    await page.locator('#bus-unit').selectOption('8');
+    await expect(page.locator('#bus-fill-preview')).toContainText('4 word');
+    await page.getByRole('button',{name:'Apply',exact:true}).click();
+    expect((await model()).signals[4].transitions.filter((t:any)=>t.time>=32&&t.time<64).map((t:any)=>t.value)).toEqual(['d1','d2','d3','d4']);
+    await page.keyboard.press('Control+z');
+    expect((await model()).signals[4].transitions.some((t:any)=>t.value==='d4')).toBe(false);
+    const waveNode=await wave.locator('[data-layer="waves"] .wave').first().elementHandle();
+    await waveNode!.evaluate(el=>el.setAttribute('data-test-static','yes'));
+    await page.mouse.move(box.x+300,box.y+100);
+    await expect(wave.locator('[data-layer="waves"] .wave').first()).toHaveAttribute('data-test-static','yes');
 });

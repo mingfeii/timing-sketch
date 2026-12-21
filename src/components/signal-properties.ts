@@ -20,15 +20,15 @@ export function renderSignalProperties(root: HTMLElement, signal: Signal | undef
     const clockFields = signal.type === 'clock' ? `
         <div class="field"><label for="period">Period (cycles)</label><input type="number" id="period" min="0.125" step="0.0625" value="${signal.period / TICKS}"></div>
         <div class="field"><label for="duty">High duty (%)</label><input type="number" id="duty" min="1" max="99" value="${Math.round(signal.high / signal.period * 100)}"></div>
-        <div class="field"><label for="phase">Phase (cycles)</label><input type="number" id="phase" min="0" step="0.0625" value="${signal.phase / TICKS}"></div>
-        <div class="field"><label for="initial">Start level</label><select id="initial">
-            <option value="0" ${signal.initial === '0' ? 'selected' : ''}>Low (0)</option>
-            <option value="1" ${signal.initial === '1' ? 'selected' : ''}>High (1)</option>
+        <div class="field"><label for="phase">Edge phase (cycles)</label><input type="number" id="phase" min="0" step="0.0625" value="${signal.phase / TICKS}"></div>
+        <div class="field"><label for="initial">Edge at phase</label><select id="initial">
+            <option value="0" ${signal.initial === '0' ? 'selected' : ''}>Falling / low (0)</option>
+            <option value="1" ${signal.initial === '1' ? 'selected' : ''}>Rising / high (1)</option>
         </select></div>` : '';
-    const hint = signal.type === 'bus'
-        ? 'Draw to paint an interval, then enter a label. Select: double-click a label or drag to select. Edge (E) moves boundaries.'
+    const hint = signal.type === 'clock' ? 'Period sets the divider; phase locates the selected edge. Editing clock parameters enables periodic edge alignment.' : signal.type === 'bus'
+        ? 'Draw an interval to fill words, or select an interval and press B. Shift+Left/Right shifts the signal.'
         : signal.type === 'digital'
-            ? 'Draw with the chosen logic level. Select (V) creates intervals; Edge (E) moves transitions.'
+            ? 'Draw with the chosen logic level; E moves edges. Shift+Left/Right shifts the signal.'
             : '';
     root.innerHTML = `
         <h3>${esc(signal.name)}</h3>
@@ -49,10 +49,10 @@ export function renderSignalProperties(root: HTMLElement, signal: Signal | undef
         const change = () => {
             const period = Math.max(2, Math.round(Number(get<HTMLInputElement>('period').value) * TICKS));
             const high = Math.max(1, Math.min(period - 1, Math.round(period * Number(get<HTMLInputElement>('duty').value) / 100)));
-            const phase = Math.max(0, Math.min(period - 1, Math.round(Number(get<HTMLInputElement>('phase').value) * TICKS)));
+            const phase = Math.max(0, Math.round(Number(get<HTMLInputElement>('phase').value) * TICKS)) % period;
             const initial = get<HTMLSelectElement>('initial').value as '0' | '1';
             if ([period, high, phase].every(Number.isSafeInteger)) {
-                actions.update(s => s.type === 'clock' ? { ...s, period, high, phase, initial } : s);
+                actions.update(s => s.type === 'clock' ? { ...s, period, high, phase, initial, periodic: true } : s);
             }
             else
                 actions.refresh();

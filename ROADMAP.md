@@ -57,3 +57,12 @@
 - [ ] 评估 React/Vite 迁移和 Tauri 桌面打包
 
 
+
+## Drafting refinement — clock alignment, row shift, bus fill
+
+- [x] New clocks default to rising edge at cycle 0; configurable period, duty and edge phase/polarity.
+- [x] Shift+Left/Right moves selected whole signal rows by the current snap step.
+- [x] Bulk bus filling with half-cycle/full-cycle/whole-interval spacing, fixed labels or decimal sequences.
+- [x] Project v3 preserves independent identical bus words and legacy clock semantics on import.
+- [x] Separate cached SVG layers, frame-coalesced pointer previews and ordered transition normalization.
+- [ ] Browser interaction acceptance and sustained long-timeline performance profiling.

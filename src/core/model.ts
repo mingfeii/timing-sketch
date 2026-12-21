@@ -4,6 +4,8 @@ export type LogicValue = '0' | '1' | 'X' | 'Z';
 export interface Transition<V extends string> {
     time: number;
     value: V;
+    /** Explicit word boundary; only Bus uses it, even when labels match. */
+    boundary?: true;
 }
 interface Base {
     id: string;
@@ -23,10 +25,12 @@ export interface ClockSignal extends Base {
     high: number;
     phase: number;
     initial: '0' | '1';
+    /** Periodic phase alignment; missing means the legacy pre-phase hold. */
+    periodic?: true;
 }
 export type Signal = DigitalSignal | BusSignal | ClockSignal;
 export interface Project {
-    version: 2;
+    version: 3;
     title: string;
     duration: number;
     signals: Signal[];
@@ -36,25 +40,27 @@ export const uid = () => crypto.randomUUID();
 export function newSignal(type: Signal['type'], name: string): Signal {
     const base = { id: uid(), name };
     if (type === 'clock')
-        return { ...base, type, period: TICKS, high: TICKS / 2, phase: 0, initial: '0' };
+        return { ...base, type, period: TICKS, high: TICKS / 2, phase: 0, initial: '1', periodic: true };
     if (type === 'bus')
         return { ...base, type, transitions: [{ time: 0, value: 'IDLE' }] };
     return { ...base, type, transitions: [{ time: 0, value: '0' }] };
 }
 export function blank(): Project {
-    return { version: 2, title: 'Untitled', duration: 16 * TICKS, signals: [], markers: [] };
+    return { version: 3, title: 'Untitled', duration: 16 * TICKS, signals: [], markers: [] };
 }
 export function normalize<V extends string>(input: readonly Transition<V>[]): Transition<V>[] {
-    const sorted = new Map<number, V>();
-    for (const tr of input) {
-        if (!Number.isSafeInteger(tr.time) || tr.time < 0)
-            throw new Error('Invalid tick');
-        sorted.set(tr.time, tr.value);
+    let ordered = true;
+    for (let i = 0; i < input.length; i++) {
+        const t = input[i]!;
+        if (!Number.isSafeInteger(t.time) || t.time < 0) throw new Error('Invalid tick');
+        if (i > 0 && input[i - 1]!.time > t.time) ordered = false;
     }
+    const sorted = ordered ? input : [...input].sort((a, b) => a.time - b.time);
     const out: Transition<V>[] = [];
-    for (const [time, value] of [...sorted].sort((a, b) => a[0] - b[0])) {
-        if (out.at(-1)?.value !== value)
-            out.push({ time, value });
+    for (let i = 0; i < sorted.length; i++) {
+        const tr = sorted[i]!;
+        if (sorted[i + 1]?.time === tr.time) continue;
+        if (out.at(-1)?.value !== tr.value || tr.boundary) out.push(tr);
     }
     if (out[0]?.time !== 0)
         throw new Error('Signal must begin at tick zero');
@@ -77,8 +83,18 @@ export function valueAt<V extends string>(list: readonly Transition<V>[], time: 
 export function setRange<V extends string>(list: readonly Transition<V>[], start: number, end: number, value: V): Transition<V>[] {
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start)
         throw new Error('Invalid range');
-    const restore = valueAt(list, end);
-    return normalize([...list.filter(t => t.time < start || t.time >= end), { time: start, value }, { time: end, value: restore }]);
+    const left = indexAt(list, start), right = indexAt(list, end);
+    const out = list.slice(0, list[left]!.time === start ? left : left + 1);
+    const append = (t: Transition<V>) => {
+        if (!out.length || out.at(-1)!.value !== t.value || t.boundary) out.push(t);
+    };
+    append({ time: start, value });
+    const restore = list[right]!;
+    append({ ...(restore.time === end ? restore : {}), time: end, value: restore.value });
+    // The untouched suffix was normalized before the edit; only its first
+    // transition can meet an equal value at the new seam.
+    if (list[right + 1]) append(list[right + 1]!);
+    return out.concat(list.slice(right + 2));
 }
 export function setSegment<V extends string>(list: readonly Transition<V>[], time: number, value: V): Transition<V>[] {
     const idx = indexAt(list, time);
@@ -103,13 +119,13 @@ export interface WaveClip<V extends string> {
 export function copyRange<V extends string>(list: readonly Transition<V>[], start: number, end: number): WaveClip<V> {
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start)
         throw new Error('Invalid range');
-    return { duration: end - start, transitions: [{ time: 0, value: valueAt(list, start) }, ...list.filter(t => t.time > start && t.time < end).map(t => ({ time: t.time - start, value: t.value }))] };
+    return { duration: end - start, transitions: [{ ...list[indexAt(list, start)], time: 0, value: valueAt(list, start) }, ...list.filter(t => t.time > start && t.time < end).map(t => ({ ...t, time: t.time - start }))] };
 }
 export function pasteRange<V extends string>(list: readonly Transition<V>[], start: number, clip: WaveClip<V>): Transition<V>[] {
     const end = start + clip.duration;
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start)
         throw new Error('Invalid range');
-    return normalize([...list.filter(t => t.time < start || t.time >= end), ...clip.transitions.map(t => ({ time: start + t.time, value: t.value })), { time: end, value: valueAt(list, end) }]);
+    return normalize([...list.filter(t => t.time < start), ...clip.transitions.map(t => ({ ...t, time: start + t.time })), { ...(clip.transitions.some(t => t.boundary) ? {boundary: true as const} : {}), ...list.find(t => t.time === end), time: end, value: valueAt(list, end) }, ...list.filter(t => t.time > end)]);
 }
 export function repeatRange<V extends string>(list: readonly Transition<V>[], start: number, clip: WaveClip<V>, copies: number): Transition<V>[] {
     const end = start + clip.duration * copies;
@@ -118,8 +134,8 @@ export function repeatRange<V extends string>(list: readonly Transition<V>[], st
     const repeated: Transition<V>[] = [];
     for (let i = 0; i < copies; i++)
         for (const t of clip.transitions)
-            repeated.push({ time: start + i * clip.duration + t.time, value: t.value });
-    return normalize([...list.filter(t => t.time < start || t.time >= end), ...repeated, { time: end, value: valueAt(list, end) }]);
+            repeated.push({ ...t, time: start + i * clip.duration + t.time });
+    return normalize([...list.filter(t => t.time < start), ...repeated, { ...(clip.transitions.some(t => t.boundary) ? {boundary: true as const} : {}), ...list.find(t => t.time === end), time: end, value: valueAt(list, end) }, ...list.filter(t => t.time > end)]);
 }
 export function clearRange<V extends string>(list: readonly Transition<V>[], start: number, end: number): Transition<V>[] {
     return setRange(list, start, end, valueAt(list, start === 0 ? end : start - 1));

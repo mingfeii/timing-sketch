@@ -4,6 +4,7 @@ import {posix} from 'node:path';
 // Build fails rather than silently accepting an unsupported import/export syntax.
 const modules = [
  ['core/model.js','TICKS uid newSignal blank normalize indexAt valueAt setRange setSegment moveTransition insertTransition deleteTransition copyRange pasteRange repeatRange clearRange updateSignal expand sample'],
+ ['core/signal-edits.js','shiftSignals MAX_BUS_CELLS isBusSequence fillBus'],
  ['core/markers.js','markerStart markerEnd markerLabel makeMarker putMarker removeMarker moveMarker resizeMarker transformMarkers'],
  ['core/ports.js','parsePorts makePorts'],
  ['editor/history.js','History'],

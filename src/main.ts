@@ -1,4 +1,5 @@
 import { TICKS, blank, sample, newSignal, uid, updateSignal, expand, valueAt, setRange, setSegment, moveTransition, insertTransition, deleteTransition, type Signal, type Project, type LogicValue } from './core/model.js';
+import { shiftSignals, fillBus, isBusSequence, MAX_BUS_CELLS } from './core/signal-edits.js';
 import { History } from './editor/history.js';
 import { markerLabel, putMarker, removeMarker, type Marker, type MarkerType } from './core/markers.js';
 import { renderMarkers, markerTypeLabel } from './renderer/markers.js';
@@ -31,7 +32,7 @@ let range: WaveRange | null = null;
 let cursor: number | null = null;
 let dragId: string | null = null;
 let history = new History(restore() ?? sample());
-let toastTimer = 0, lastBusLabel = 'DATA';
+let toastTimer = 0, lastBusLabel = 'DATA', lastBusUnit = 0;
 const p = () => history.current, signal = () => p().signals.find(s => s.id === selected);
 function toast(message: string) {
     get('toast').textContent = message;
@@ -52,28 +53,75 @@ function modeSet(m: Mode) {
     if (m === 'mark') get('mode-status').textContent = 'Mark: ' + markerTool + ' — click or drag to place';
     renderCanvas();
 }
+// Stable SVG layers: mouse guide and selection do not rebuild wave geometry.
+svg.innerHTML = '<g data-layer="waves"></g><g data-layer="markers"></g><g data-layer="selection"></g><g data-layer="placement"></g><path class="pointer-line" visibility="hidden"/>';
+const waveLayer = svg.querySelector<SVGGElement>('[data-layer="waves"]')!;
+const markerLayer = svg.querySelector<SVGGElement>('[data-layer="markers"]')!;
+const selectionLayer = svg.querySelector<SVGGElement>('[data-layer="selection"]')!;
+const placementLayer = svg.querySelector<SVGGElement>('[data-layer="placement"]')!;
+const guide = svg.querySelector<SVGPathElement>('.pointer-line')!;
+let geometryKey = '', axisKey = '', overlayKey = '', markerKey = '';
+let drawnSignals: Project['signals'] | null = null, drawnMarkers: Project['markers'] | null = null;
+let drawnSelectionSignals: Project['signals'] | null = null;
+let drawnRange: WaveRange | null = null;
+function setAttr(el: Element, name: string, value: string) {
+    if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+}
+function renderGuide() {
+    const x = pointerTick === null ? -1 : pointerTick * scale - scroll.scrollLeft;
+    const visible = pointerTick !== null && pointerTick <= p().duration && x >= 0 && x <= scroll.clientWidth;
+    setAttr(guide, 'visibility', visible ? 'visible' : 'hidden');
+    if (visible) setAttr(guide, 'd', 'M ' + x + ' 0 V ' + scroll.clientHeight);
+}
 // Viewport rendering: scrolling never mutates the project.
 function renderCanvas() {
     spacer.style.width = Math.max(scroll.clientWidth, Math.ceil(p().duration * scale)) + 'px';
     spacer.style.height = Math.max(scroll.clientHeight, (p().signals.length + p().markers.length) * ROW) + 'px';
     const w = scroll.clientWidth, h = scroll.clientHeight, from = scroll.scrollLeft / scale, to = Math.min(p().duration, from + w / scale);
-    svg.setAttribute('width', String(w));
-    svg.setAttribute('height', String(h));
-    svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
-    svg.innerHTML = renderViewport(p(), from, to, scale, scroll.scrollTop, h, selected) + (mode === 'select' || mode === 'edge' || (mode === 'draw' && range !== null) ? renderEditOverlay(p(), from, to, scale, scroll.scrollTop, h, selected, range, cursor, mode !== 'draw', mode === 'edge') : '') + (pointerTick !== null && pointerTick >= from && pointerTick <= to ? '<path class="pointer-line" d="M ' + ((pointerTick - from) * scale) + ' 0 V ' + h + '"/>' : '');
-    axis.setAttribute('width', String(w));
-    axis.setAttribute('viewBox', '0 0 ' + w + ' 37');
-    axis.innerHTML = grid(from, to, scale, 37).labels;
-    inner.style.transform = 'translateY(' + (-scroll.scrollTop) + 'px)';
-    svg.insertAdjacentHTML('beforeend', renderMarkers(p(), from, to, scale, scroll.scrollTop, h, selectedMarker));
+    const top = scroll.scrollTop, view = [w, h, from, to, scale, top].join(':');
+    setAttr(svg, 'width', String(w));
+    setAttr(svg, 'height', String(h));
+    setAttr(svg, 'viewBox', '0 0 ' + w + ' ' + h);
+    const nextGeometry = view + ':' + selected;
+    if (drawnSignals !== p().signals || geometryKey !== nextGeometry) {
+        waveLayer.innerHTML = renderViewport(p(), from, to, scale, top, h, selected);
+        geometryKey = nextGeometry;
+        drawnSignals = p().signals;
+    }
+    const nextMarkerKey = view + ':' + selectedMarker + ':' + p().signals.length;
+    if (drawnMarkers !== p().markers || markerKey !== nextMarkerKey) {
+        markerLayer.innerHTML = renderMarkers(p(), from, to, scale, top, h, selectedMarker);
+        markerKey = nextMarkerKey;
+        drawnMarkers = p().markers;
+    }
+    const nextOverlay = view + ':' + mode + ':' + selected + ':' + cursor;
+    if (drawnSelectionSignals !== p().signals || overlayKey !== nextOverlay || drawnRange !== range) {
+        selectionLayer.innerHTML = mode === 'select' || mode === 'edge' || (mode === 'draw' && range !== null)
+            ? renderEditOverlay(p(), from, to, scale, top, h, selected, range, cursor, mode !== 'draw', mode === 'edge') : '';
+        overlayKey = nextOverlay;
+        drawnSelectionSignals = p().signals;
+        drawnRange = range;
+    }
+    renderGuide();
+    const nextAxis = [w, from, to, scale].join(':');
+    if (axisKey !== nextAxis) {
+        setAttr(axis, 'width', String(w));
+        setAttr(axis, 'viewBox', '0 0 ' + w + ' 37');
+        axis.innerHTML = grid(from, to, scale, 37).labels;
+        axisKey = nextAxis;
+    }
+    inner.style.transform = 'translateY(' + (-top) + 'px)';
+    let placement = '';
     if (drag?.kind === 'marker' && drag.gesture.action === 'create' && drag.latest.type === 'arrow') {
         const x1 = (drag.latest.start - from) * scale, x2 = (drag.latest.end - from) * scale;
-        svg.insertAdjacentHTML('beforeend', '<path class="marker-placement" d="M '+x1+' 0 V '+h+' M '+x2+' 0 V '+h+' M '+x1+' 12 H '+x2+'"/>');
+        placement = '<path class="marker-placement" d="M '+x1+' 0 V '+h+' M '+x2+' 0 V '+h+' M '+x1+' 12 H '+x2+'"/>';
     }
+    if (placementLayer.innerHTML !== placement) placementLayer.innerHTML = placement;
     get('empty').classList.toggle('hidden', p().signals.length + p().markers.length !== 0 || mode === 'mark');
     get('zoom-reset').textContent = Math.round(scale / DEFAULT_SCALE * 100) + '%';
     get('count-status').textContent = p().signals.length + ' signals · ' + Number((p().duration / TICKS).toFixed(2)) + ' cycles';
     get<HTMLButtonElement>('repeat').disabled = mode !== 'select' || !range;
+    get<HTMLButtonElement>('bus-fill').disabled = mode !== 'select' || !selectedBusIds().length;
     get('selection-status').textContent = (p().markers.find(m => m.id === selectedMarker) ? markerTypeLabel(p().markers.find(m => m.id === selectedMarker)!) : signal()?.name ?? '—') + (range ? ' · ' + rangeIds(range).length + ' row(s) · ' + range.start / TICKS + '–' + range.end / TICKS + ' cycles' : '');
 }
 function renderList() {
@@ -205,6 +253,8 @@ function addMenu(el: HTMLElement) {
 }
 function promptEdit(text: string, initial: string, callback: (v: string) => void, onCancel?: () => void) {
     const dialog = get<HTMLDialogElement>('edit-dialog'), input = get<HTMLInputElement>('edit-value');
+    get('bus-fill-options').hidden = true;
+    input.oninput = null;
     get('edit-heading').textContent = text;
     input.value = initial;
     dialog.returnValue = '';
@@ -216,6 +266,53 @@ function promptEdit(text: string, initial: string, callback: (v: string) => void
     };
     dialog.showModal();
     input.select();
+}
+function selectedBusIds(): string[] {
+    if (!range) return [];
+    const ids = new Set(rangeIds(range));
+    return p().signals.filter(s => s.type === 'bus' && ids.has(s.id)).map(s => s.id);
+}
+function promptBusFill(r: WaveRange, commit: (v: string, unit: number) => void, discard?: () => void) {
+    const unit = get<HTMLSelectElement>('bus-unit'), input = get<HTMLInputElement>('edit-value');
+    promptEdit('Fill Bus — ' + r.start / TICKS + ' to ' + r.end / TICKS + ' cycles', lastBusLabel, v => {
+        const step = Number(unit.value);
+        lastBusLabel = v;
+        lastBusUnit = step;
+        commit(v, step);
+    }, discard);
+    get('bus-fill-options').hidden = false;
+    unit.value = String(lastBusUnit);
+    const preview = () => {
+        if (isBusSequence(input.value) && unit.value === '0') unit.value = '16';
+        const step = Number(unit.value) || r.end - r.start;
+        const count = Math.ceil((r.end - r.start) / step);
+        get('bus-fill-preview').textContent = count + ' word(s)' + (count > MAX_BUS_CELLS ? ' — exceeds limit' : '');
+    };
+    unit.onchange = preview;
+    input.oninput = preview;
+    preview();
+}
+function fillSelectedBuses() {
+    const r = range, ids = selectedBusIds();
+    if (!r || !ids.length) return;
+    promptBusFill(r, (v, step) => {
+        try { apply(fillBus(p(), ids, r.start, r.end, v, step)); }
+        catch (error) { toast(String(error)); }
+    });
+}
+function shiftSelectedRows(delta: number) {
+    const ids = range ? rangeIds(range) : selected ? [selected] : [];
+    if (!ids.length) return;
+    try {
+        const next = shiftSignals(p(), ids, delta);
+        if (range) {
+            const start = Math.max(0, range.start + delta), end = Math.min(next.duration, range.end + delta);
+            range = end > start ? {...range, start, end} : null;
+        }
+        cursor = range?.start ?? null;
+        apply(next);
+        toast('Shifted ' + (delta / TICKS) + ' cycle(s)');
+    } catch (error) { toast(String(error)); }
 }
 function editBus(s: Signal, tick: number) {
     if (s.type !== 'bus')
@@ -284,6 +381,7 @@ let drag: Drag | null = null, lastPointer: {
     clientX: number;
     clientY: number;
 } | null = null, raf = 0;
+let pointerPending = false, lastPaintTick: number | null = null;
 function updateDrag(x: number, y: number) {
     if (!drag)
         return;
@@ -295,6 +393,10 @@ function updateDrag(x: number, y: number) {
     }
     const tick = timeAt(Math.max(0, Math.min(scroll.clientWidth, x - r.left)), scroll.scrollLeft, scale);
     pointerTick = snapTick(tick, snap);
+    if (drag.kind === 'paint' || drag.kind === 'bus') {
+        if (lastPaintTick === pointerTick) { renderCanvas(); return; }
+        lastPaintTick = pointerTick;
+    }
     if (drag.kind === 'range') {
         const end = Math.min(p().duration, snapTick(tick, snap)), row = Math.max(0, Math.min(p().signals.length - 1, Math.floor((y - r.top + scroll.scrollTop) / ROW)));
         range = makeRange(p(), drag.row, row, drag.start, end);
@@ -359,8 +461,13 @@ function updateDrag(x: number, y: number) {
     renderCanvas();
 }
 function autoscroll() {
-    if (!drag || drag.kind === 'pan' || !lastPointer)
+    if (!drag || !lastPointer) return;
+    if (drag.kind === 'pan') {
+        if (pointerPending) updateDrag(lastPointer.clientX, lastPointer.clientY);
+        pointerPending = false;
+        raf = requestAnimationFrame(autoscroll);
         return;
+    }
     const r = scroll.getBoundingClientRect(), dx = lastPointer.clientX > r.right - 25 ? 14 : lastPointer.clientX < r.left + 25 ? -14 : 0;
     const dy = drag.kind === 'range' ? (lastPointer.clientY > r.bottom - 25 ? 14 : lastPointer.clientY < r.top + 25 ? -14 : 0) : 0;
     if (dx || dy) {
@@ -372,8 +479,10 @@ function autoscroll() {
             renderCanvas();
             scroll.scrollLeft += dx;
         }
-        updateDrag(lastPointer.clientX, lastPointer.clientY);
+        pointerPending = true;
     }
+    if (pointerPending) updateDrag(lastPointer.clientX, lastPointer.clientY);
+    pointerPending = false;
     raf = requestAnimationFrame(autoscroll);
 }
 function selectionHit(pos: {
@@ -399,6 +508,8 @@ svg.addEventListener('pointerdown', e => {
     if (e.button === 2 || drag)
         return;
     menu.hidden = true;
+    lastPaintTick = null;
+    pointerPending = false;
     const pos = point(e);
     if (e.button === 1 || space || mode === 'pan') {
         drag = { kind: 'pan', x: e.clientX, y: e.clientY, left: scroll.scrollLeft, top: scroll.scrollTop };
@@ -488,15 +599,18 @@ svg.addEventListener('pointermove', e => {
     svg.classList.toggle('edge-hover', mode === 'edge' && !!s && s.type !== 'clock' && nearestEdge(s.transitions, pos.tick, scale) !== null);
     if (drag) {
         lastPointer = { clientX: e.clientX, clientY: e.clientY };
-        updateDrag(e.clientX, e.clientY);
+        pointerPending = true;
     }
     else
-        renderCanvas();
+        renderGuide();
 });
 function finish(cancel = false) {
     if (!drag)
         return;
     cancelAnimationFrame(raf);
+    if (!cancel && pointerPending && lastPointer) updateDrag(lastPointer.clientX, lastPointer.clientY);
+    pointerPending = false;
+    lastPaintTick = null;
     const current = drag, kind = current.kind;
     drag = null;
     lastPointer = null;
@@ -530,14 +644,15 @@ function finish(cancel = false) {
             return;
         }
         renderCanvas();
-        promptEdit('Bus label · ' + r.start / TICKS + '–' + r.end / TICKS + ' cycles', lastBusLabel, v => {
-            lastBusLabel = v;
-            range = null;
-            const next = expand(updateSignal(current.original, r.id, s => s.type === 'bus' ? { ...s, transitions: setRange(s.transitions, r.start, r.end, v) } : s), r.end);
-            history.preview(next);
-            history.commit();
-            autosave(p());
-            refresh();
+        promptBusFill(r, (v, step) => {
+            try {
+                const next = fillBus(current.original, [r.id], r.start, r.end, v, step);
+                range = null;
+                history.preview(next);
+                history.commit();
+                autosave(p());
+                refresh();
+            } catch (error) { discard(); toast(String(error)); }
         }, discard);
         return;
     }
@@ -585,13 +700,18 @@ function finish(cancel = false) {
         refresh();
     }
 }
-svg.addEventListener('pointerup', () => finish());
+svg.addEventListener('pointerup', e => {
+    if (drag && lastPointer && (e.clientX !== lastPointer.clientX || e.clientY !== lastPointer.clientY)) {
+        lastPointer = {clientX: e.clientX, clientY: e.clientY}; pointerPending = true;
+    }
+    finish();
+});
 svg.addEventListener('pointercancel', () => finish(true));
 svg.addEventListener('lostpointercapture', () => finish());
 svg.addEventListener('pointerleave', () => {
     if (!drag) {
         pointerTick = null;
-        renderCanvas();
+        renderGuide();
     }
 });
 svg.addEventListener('dblclick', e => {
@@ -759,7 +879,7 @@ function importPorts() {
 axis.addEventListener('pointermove', e => {
     pointerTick = Math.min(p().duration, snapTick(timeAt(e.clientX - axis.getBoundingClientRect().left, scroll.scrollLeft, scale), snap));
     get('time-status').textContent = String(pointerTick / TICKS) + ' cycles';
-    renderCanvas();
+    renderGuide();
 });
 axis.addEventListener('click', e => {
     cursor = Math.min(p().duration, snapTick(timeAt(e.clientX - axis.getBoundingClientRect().left, scroll.scrollLeft, scale), snap));
@@ -768,7 +888,7 @@ axis.addEventListener('click', e => {
 });
 axis.addEventListener('pointerleave', () => {
     pointerTick = null;
-    renderCanvas();
+    renderGuide();
 });
 axis.addEventListener('contextmenu', e => {
     e.preventDefault();
@@ -788,6 +908,7 @@ svg.addEventListener('contextmenu', e => {
     ][] = [];
     const tick = Math.min(p().duration, snapTick(pos.tick, snap));
     if (range && rangeIds(range).includes(s.id) && pos.tick >= range.start && pos.tick < range.end) {
+        if (selectedBusIds().length) actions.push(['Fill Bus… (B)', fillSelectedBuses]);
         actions.push(['Copy interval', copySelection], ['Repeat interval…', () => repeatSelection()], ['Clear interval', deleteSelection]);
     }
     else {
@@ -807,11 +928,14 @@ svg.addEventListener('contextmenu', e => {
         if (edge !== null)
             actions.push(['Delete boundary', () => apply(updateSignal(p(), s.id, x => x.type === 'clock' ? x : x.type === 'digital' ? { ...x, transitions: deleteTransition(x.transitions, edge) } : { ...x, transitions: deleteTransition(x.transitions, edge) }))]);
         if (s.type === 'bus')
-            actions.push(['Paint one cell…', () => promptEdit('Bus label', lastBusLabel, v => {
-                    lastBusLabel = v;
+            actions.push(['Paint one cell…', () => {
                     const start = snapTick(pos.tick, snap);
-                    apply(expand(updateSignal(p(), s.id, x => x.type === 'bus' ? { ...x, transitions: setRange(x.transitions, start, start + snap, v) } : x), start + snap));
-                })], ['Edit label', () => editBus(s, pos.tick)], ['Insert boundary…', () => promptEdit('New bus segment', 'DATA', v => apply(expand(updateSignal(p(), s.id, x => x.type === 'bus' ? { ...x, transitions: insertTransition(x.transitions, tick, v) } : x), tick)))]);
+                    const r = {id:s.id, start, end:start + snap};
+                    promptBusFill(r, (value, unit) => {
+                        try { apply(fillBus(p(), [s.id], r.start, r.end, value, unit)); }
+                        catch (error) { toast(String(error)); }
+                    });
+                }], ['Edit label', () => editBus(s, pos.tick)], ['Insert boundary…', () => promptEdit('New bus segment', 'DATA', v => apply(expand(updateSignal(p(), s.id, x => x.type === 'bus' ? { ...x, transitions: insertTransition(x.transitions, tick, v) } : x), tick)))]);
         else {
             const value = valueAt(s.transitions, tick) === '1' ? '0' : '1';
             actions.push(['Insert transition (' + value + ')', () => apply(expand(updateSignal(p(), s.id, x => x.type === 'digital' ? { ...x, transitions: insertTransition(x.transitions, tick, value) } : x), tick))]);
@@ -885,6 +1009,7 @@ click('mark', () => {
     showMenu(r.left,r.bottom+4, ([['Reference line','cursor'],['Text note','note'],['Timing arrow','arrow']] as [string, MarkerType][]).map(([label,type]) => [label, () => {markerTool=type; modeSet('mark');}]));
 });
 click('repeat', () => repeatSelection());
+click('bus-fill', fillSelectedBuses);
 click('time-edit', () => timeDialog());
 for (const m of ['draw', 'select', 'edge', 'pan'] as Mode[])
     click(m, () => modeSet(m));
@@ -1014,9 +1139,17 @@ document.addEventListener('keydown', e => {
         e.preventDefault();
         repeatSelection();
     }
+    else if (!mod && e.shiftKey && (selected || range) && ['arrowleft', 'arrowright'].includes(key)) {
+        e.preventDefault();
+        shiftSelectedRows((key === 'arrowleft' ? -1 : 1) * snap);
+    }
     else if (!mod && range && ['arrowleft', 'arrowright'].includes(key)) {
         e.preventDefault();
-        nudge((key === 'arrowleft' ? -1 : 1) * (e.shiftKey ? TICKS : snap));
+        nudge((key === 'arrowleft' ? -1 : 1) * snap);
+    }
+    else if (!mod && key === 'b' && selectedBusIds().length) {
+        e.preventDefault();
+        fillSelectedBuses();
     }
     else if (!mod && range && ['0', '1', 'x', 'z', 'i'].includes(key)) {
         e.preventDefault();

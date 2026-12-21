@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "title": "Ready / Valid · Register slice",
   "duration": 256,
   "signals": [
@@ -10,7 +10,8 @@
       "period": 16,
       "high": 8,
       "phase": 0,
-      "initial": "0"
+      "initial": "1",
+      "periodic": true
     },
     {
       "id": "rst_n",

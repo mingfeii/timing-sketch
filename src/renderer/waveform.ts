@@ -5,9 +5,9 @@ export const esc = (s: unknown) => String(s).replace(/[&<>"']/g, c => ({ '&': '&
 const f = (n: number) => Math.round(n * 100) / 100;
 const path = (d: string, cls: string) => '<path class="' + cls + '" d="' + d + '"/>';
 export function clockValue(s: ClockSignal, t: number): '0' | '1' {
-    if (t < s.phase)
+    if (!s.periodic && t < s.phase)
         return s.initial;
-    const offset = (t - s.phase) % s.period;
+    const offset = ((t - s.phase) % s.period + s.period) % s.period;
     return s.initial === '1' ? (offset < s.high ? '1' : '0') : (offset < s.period - s.high ? '0' : '1');
 }
 export function wave(s: Signal, y: number, from: number, to: number, scale: number): string {
@@ -16,8 +16,10 @@ export function wave(s: Signal, y: number, from: number, to: number, scale: numb
     if (s.type === 'clock') {
         if (s.period * scale < 3)
             return '<rect class="dense-clock" x="0" y="' + hi + '" width="' + x(to) + '" height="' + (lo - hi) + '"/>';
-        let d = 'M 0 ' + level(clockValue(s, from));
-        let k = Math.max(0, Math.floor((from - s.phase) / s.period));
+        const before = clockValue(s, from - 0.001), now = clockValue(s, from);
+        let d = s.periodic && from === 0 && before !== now ? 'M 0 ' + level(before) + ' V ' + level(now) : 'M 0 ' + level(now);
+        let k = Math.floor((from - s.phase) / s.period);
+        if (!s.periodic) k = Math.max(0, k);
         const a = s.initial === '1' ? s.high : s.period - s.high;
         for (; s.phase + k * s.period <= to; k++) {
             for (const t of [s.phase + k * s.period, s.phase + k * s.period + a])

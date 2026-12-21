@@ -1,12 +1,13 @@
 import { blank, normalize, type Project, type Signal, type LogicValue } from '../core/model.js';
 import type { Marker } from '../core/markers.js';
-const KEY = 'timingsketch.project.v2';
+const KEY = 'timingsketch.project.v3';
+const PREVIOUS_KEY = 'timingsketch.project.v2';
 const LEGACY_KEY = 'timingsketch.project.v1';
 const obj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 const integer = (v: unknown, min = 0): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= min;
 export function parseProject(text: string): Project {
     const p: unknown = JSON.parse(text);
-    if (!obj(p) || (p.version !== 1 && p.version !== 2) || typeof p.title !== 'string' || !integer(p.duration, 1) || !Array.isArray(p.signals))
+    if (!obj(p) || (p.version !== 1 && p.version !== 2 && p.version !== 3) || typeof p.title !== 'string' || !integer(p.duration, 1) || !Array.isArray(p.signals))
         throw new Error('Invalid or unsupported project');
     const duration = p.duration;
     const ids = new Set<string>();
@@ -18,14 +19,16 @@ export function parseProject(text: string): Project {
         if (s.type === 'clock') {
             if (!integer(s.period, 2) || !integer(s.high, 1) || s.high >= s.period || !integer(s.phase) || s.phase >= s.period || (s.initial !== '0' && s.initial !== '1'))
                 throw new Error('Invalid clock');
-            return { ...base, type: 'clock', period: s.period, high: s.high, phase: s.phase, initial: s.initial };
+            if (s.periodic !== undefined && s.periodic !== true) throw new Error('Invalid clock alignment');
+            return { ...base, type: 'clock', period: s.period, high: s.high, phase: s.phase, initial: s.initial, ...(s.periodic === true ? {periodic: true as const} : {}) };
         }
         if ((s.type !== 'digital' && s.type !== 'bus') || !Array.isArray(s.transitions) || !s.transitions.length)
             throw new Error('Invalid waveform');
         const transitions = s.transitions.map((t: unknown) => {
             if (!obj(t) || !integer(t.time) || t.time > duration || typeof t.value !== 'string' || (s.type === 'digital' && !['0', '1', 'X', 'Z'].includes(t.value)))
                 throw new Error('Invalid transition');
-            return { time: t.time, value: t.value };
+            if (t.boundary !== undefined && (s.type !== 'bus' || t.boundary !== true)) throw new Error('Invalid word boundary');
+            return { time: t.time, value: t.value, ...(t.boundary === true ? {boundary: true as const} : {}) };
         });
         if (s.type === 'digital')
             return { ...base, type: 'digital', transitions: normalize(transitions.map(t => ({ ...t, value: t.value as LogicValue }))) };
@@ -50,7 +53,7 @@ export function parseProject(text: string): Project {
 }
 export function restore(): Project | null {
     try {
-        const data = localStorage.getItem(KEY) ?? localStorage.getItem(LEGACY_KEY);
+        const data = localStorage.getItem(KEY) ?? localStorage.getItem(PREVIOUS_KEY) ?? localStorage.getItem(LEGACY_KEY);
         return data ? parseProject(data) : null;
     }
     catch {

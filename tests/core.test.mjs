@@ -16,6 +16,7 @@ import { DEFAULT_SNAP } from '../dist/interaction/coordinates.js';
 import { renderEditOverlay } from '../dist/renderer/waveform.js';
 import {makeMarker, putMarker, removeMarker, moveMarker, resizeMarker} from '../dist/core/markers.js';
 import {createMarkerGesture, editMarkerGesture, previewMarker} from '../dist/interaction/marker-gesture.js';
+import { shiftSignals, fillBus, isBusSequence } from '../dist/core/signal-edits.js';
 const base = [{ time: 0, value: '0' }, { time: 16, value: '1' }, { time: 48, value: '0' }];
 test('normalizes sorted unique transitions without redundant states', () => {
     assert.deepEqual(normalize([{ time: 16, value: '0' }, { time: 0, value: '0' }, { time: 16, value: '1' }, { time: 32, value: '1' }]), base.slice(0, 2));
@@ -70,9 +71,9 @@ test('expansion preserves time coordinates and signal identity', () => {
 });
 test('clock generation, tick snapping and zoom anchor', () => {
     const s = sample().signals[0];
-    assert.equal(clockValue(s, 0), '0');
-    assert.equal(clockValue(s, 8), '1');
-    assert.equal(clockValue(s, 16), '0');
+    assert.equal(clockValue(s, 0), '1');
+    assert.equal(clockValue(s, 8), '0');
+    assert.equal(clockValue(s, 16), '1');
     assert.equal(snapTick(11, 8), 8);
     assert.equal(cellAt(15, 8), 8);
     assert.equal(zoomAround(4, 8, 100, 20), 220);
@@ -80,7 +81,7 @@ test('clock generation, tick snapping and zoom anchor', () => {
 test('valid JSON round trip and malformed rejection', () => {
     const p = sample();
     assert.deepEqual(parseProject(JSON.stringify(p)), p);
-    assert.throws(() => parseProject(JSON.stringify({ ...p, version: 3 })));
+    assert.throws(() => parseProject(JSON.stringify({ ...p, version: 4 })));
     assert.throws(() => parseProject(JSON.stringify({ ...p, signals: [p.signals[0], p.signals[0]] })));
 });
 test('SVG exports entire project, retains labels as text, escapes markup', () => {
@@ -105,7 +106,7 @@ test('register slice example preserves accepted data order through backpressure'
     const get = name => p.signals.find(s => s.name === name).transitions;
     const accepted = (prefix) => {
         const a = [];
-        for (let t = 8; t < p.duration; t += 16)
+        for (let t = 0; t < p.duration; t += 16)
             if (valueAt(get(prefix + '_valid'), t) === '1' && valueAt(get(prefix + '_ready'), t) === '1')
                 a.push(valueAt(get(prefix + '_data'), t));
         return a;
@@ -116,7 +117,7 @@ test('register slice example preserves accepted data order through backpressure'
 test('register slice matches two-slot RTL cycle by cycle', () => {
     const p = sample(), v = (name, t) => valueAt(p.signals.find(s => s.name === name).transitions, t);
     let main = null, skid = null;
-    for (let t = 8; t < p.duration; t += 16) {
+    for (let t = 0; t < p.duration; t += 16) {
         const rst = v('rst_n', t) === '1', ready = rst && skid === null, valid = main !== null;
         assert.equal(v('s_ready', t), ready ? '1' : '0', 'ready at ' + t);
         assert.equal(v('m_valid', t), valid ? '1' : '0', 'valid at ' + t);
@@ -292,10 +293,10 @@ test('clock-only document keeps full duration; PNG dimensions are bounded', () =
     assert.throws(() => pngDimensions(8000, 9000, 1));
 });
 
-test('v1 project migrates to v2 and markers round-trip', () => {
+test('v1 project migrates to v3 and markers round-trip', () => {
     const {markers, ...old} = sample();
     const migrated = parseProject(JSON.stringify({...old, version: 1}));
-    assert.equal(migrated.version, 2);
+    assert.equal(migrated.version, 3);
     assert.deepEqual(migrated.markers, []);
     const cursor = makeMarker('cursor', 24);
     const arrow = {...makeMarker('arrow', 8, 40), label: 'setup < hold'};
@@ -393,4 +394,74 @@ test('portable HTML embeds a shared brand icon and provides an optional Windows 
     assert.equal(ico.readUInt16LE(0), 0);
     assert.equal(ico.readUInt16LE(2), 1);
     assert.ok(ico.readUInt16LE(4) >= 3);
+});
+
+test('new clocks start on rising edge; divided clocks and legacy phase remain correct', () => {
+    const p=sample(), clk=p.signals[0];
+    assert.equal(clk.periodic,true);
+    assert.equal(clockValue(clk,0),'1');
+    assert.equal(clockValue(clk,8),'0');
+    const divided={...clk,period:32,high:12,phase:8};
+    assert.deepEqual([7,8,20,40].map(t=>clockValue(divided,t)),['0','1','0','1']);
+    const falling={...divided,initial:'0'};
+    assert.deepEqual([7,8,28].map(t=>clockValue(falling,t)),['1','0','1']);
+    const legacy={...clk,initial:'0',phase:5}; delete legacy.periodic;
+    const migrated=parseProject(JSON.stringify({...p,version:2,signals:[legacy]}));
+    assert.equal(migrated.version,3);
+    for(let t=0;t<64;t++) assert.equal(clockValue(migrated.signals[0],t),clockValue(legacy,t));
+    assert.match(renderDocument(p).svg,/M 0 85 V 59/);
+});
+
+test('shift full digital and bus rows by half cycle, clock phase wraps', () => {
+    const p=sample(), d=p.signals[2], b=p.signals[4];
+    const shifted=shiftSignals(p,[d.id,b.id],8);
+    assert.equal(shifted.signals[0],p.signals[0]);
+    assert.equal(shifted.signals[2].transitions[1].time,d.transitions[1].time+8);
+    assert.equal(shifted.signals[4].transitions[1].time,b.transitions[1].time+8);
+    assert.deepEqual(shiftSignals(shifted,[d.id,b.id],-8).signals,p.signals);
+    assert.equal(shiftSignals(p,[d.id],-32).signals[2].transitions[0].value,'1');
+    const clk=shiftSignals(p,[p.signals[0].id],-8).signals[0];
+    assert.equal(clk.phase,8); assert.equal(clockValue(clk,8),'1');
+    const h=new History(p); h.apply(shifted); h.undo(); assert.equal(h.current,p);
+});
+
+test('bus fill supports fixed words, numeric suffixes and partial final cells', () => {
+    const p=sample(), id=p.signals[4].id;
+    const list=fillBus(p,[id],32,60,'D09:$',8).signals[4].transitions;
+    assert.deepEqual(list.filter(t=>t.time>=32&&t.time<60).map(t=>[t.time,t.value]),[[32,'D09'],[40,'D10'],[48,'D11'],[56,'D12']]);
+    assert.equal(valueAt(list,60),valueAt(p.signals[4].transitions,60));
+    const nums=fillBus(p,[id],32,80,'1:$',16);
+    assert.deepEqual(nums.signals[4].transitions.filter(t=>t.time>=32&&t.time<80).map(t=>t.value),['1','2','3']);
+    const same=fillBus(p,[id],32,64,'IDLE',8);
+    assert.equal(same.signals[4].transitions.filter(t=>t.time>=32&&t.time<64).length,4);
+    assert.equal(isBusSequence('0xFF'),false);
+    assert.equal(isBusSequence('d1:$'),true);
+    assert.equal(fillBus(p,[id],32,64,'FIXED',0).signals[4].transitions.filter(t=>t.time>=32&&t.time<64).length,1);
+    assert.throws(()=>fillBus(p,[id],0,10001*8,'1:$',8));
+});
+
+test('explicit bus words survive JSON, copy, repeat, phase shift, time edit and SVG', () => {
+    const p=sample(), id=p.signals[4].id;
+    const filled=fillBus(p,[id],32,64,'D0',8);
+    const parsed=parseProject(JSON.stringify(filled));
+    assert.deepEqual(parsed,filled);
+    const clip=copyRange(parsed.signals[4].transitions,32,64);
+    assert.equal(clip.transitions.length,4);
+    const repeated=repeatRange(parsed.signals[4].transitions,64,clip,2);
+    assert.equal(repeated.filter(t=>t.time>=64&&t.time<128).length,8);
+    const shifted=shiftSignals(parsed,[id],8);
+    assert.equal(shifted.signals[4].transitions.filter(t=>t.time>=40&&t.time<72).length,4);
+    const inserted=editTime(parsed,40,8,'insert');
+    assert.equal(inserted.signals[4].transitions.find(t=>t.time===48).boundary,true);
+    assert.deepEqual(editTime(inserted,40,8,'delete').signals[4].transitions,filled.signals[4].transitions);
+    assert.ok((renderDocument(parsed).svg.match(/>D0<\/text>/g)||[]).length>=4);
+});
+
+test('optimized range paint matches normalization for sparse and explicit word boundaries', () => {
+    const source = normalize([{time:0,value:'A'},{time:8,value:'A',boundary:true},{time:16,value:'B'},{time:24,value:'B',boundary:true},{time:40,value:'C'}]);
+    for (let start=0;start<48;start++) for (let end=start+1;end<50;end++) {
+        const restore=source.find(t=>t.time===end);
+        const expected=normalize([...source.filter(t=>t.time<start), {time:start,value:'B'}, {...restore,time:end,value:valueAt(source,end)}, ...source.filter(t=>t.time>end)]);
+        assert.deepEqual(setRange(source,start,end,'B'),expected);
+    }
 });
