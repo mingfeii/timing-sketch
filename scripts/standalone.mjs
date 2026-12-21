@@ -34,6 +34,10 @@ for(const [file, names] of modules){
  program+='modules['+JSON.stringify(file)+']=(()=>{\n'+body+'\nreturn {'+names.split(' ').filter(Boolean).join(',')+'};\n})();\n';
 }
 const css=await readFile('dist/styles.css','utf8');
-const html=(await readFile('dist/index.html','utf8')).replace('<link rel="stylesheet" href="./styles.css">','<style>'+css+'</style>').replace('<script type="module" src="./main.js"></script>','<script>'+program.replace(/<\/script/gi,'<\\/script')+'</script>');
+// The favicon and header logo share a single source asset. Inline both so
+// copying only TimingSketch.html preserves its identity without an assets folder.
+const icon=await readFile('dist/assets/timingsketch.svg');
+const iconUrl='data:image/svg+xml;base64,'+icon.toString('base64');
+const html=(await readFile('dist/index.html','utf8')).replace('<link rel="stylesheet" href="./styles.css">','<style>'+css+'</style>').replace('<script type="module" src="./main.js"></script>','<script>'+program.replace(/<\/script/gi,'<\\/script')+'</script>').replaceAll('./assets/timingsketch.svg',iconUrl);
 await writeFile('dist/TimingSketch.html',html);console.log('Created dist/TimingSketch.html');
 

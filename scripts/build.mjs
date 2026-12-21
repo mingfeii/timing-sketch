@@ -6,3 +6,5 @@ async function walk(src,dst){await mkdir(dst,{recursive:true});for(const entry o
 await walk('src','dist'); await copyFile('index.html','dist/index.html'); console.log('Built dist/');
 
 await import('./standalone.mjs');
+// Optional Windows shortcut icon; the HTML itself does not depend on it.
+await copyFile('src/assets/TimingSketch.ico','dist/TimingSketch.ico');

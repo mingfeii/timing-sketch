@@ -380,3 +380,17 @@ test('document export includes marker text, arrow and reference line, omits edit
     assert.match(crop.svg, /class="marker-arrow"/);
     assert.doesNotMatch(crop.svg, /class="marker-reference"|Ready &amp; valid/);
 });
+
+test('portable HTML embeds a shared brand icon and provides an optional Windows icon', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const source = await readFile(new URL('../src/assets/timingsketch.svg', import.meta.url));
+    const html = await readFile(new URL('../dist/TimingSketch.html', import.meta.url), 'utf8');
+    const data = 'data:image/svg+xml;base64,' + source.toString('base64');
+    assert.ok(html.includes('rel="icon" type="image/svg+xml" href="' + data + '"'));
+    assert.ok(html.includes('class="logo" src="' + data + '"'));
+    assert.ok(!html.includes('./assets/timingsketch.svg'));
+    const ico = await readFile(new URL('../dist/TimingSketch.ico', import.meta.url));
+    assert.equal(ico.readUInt16LE(0), 0);
+    assert.equal(ico.readUInt16LE(2), 1);
+    assert.ok(ico.readUInt16LE(4) >= 3);
+});

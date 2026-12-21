@@ -118,19 +118,8 @@ button svg {
 .logo {
     width: 30px;
     height: 30px;
-    background: var(--accent);
-    border-radius: 7px;
-    display: grid;
-    place-items: center;
-    color: var(--panel);
-}
-.logo svg {
-    width: 23px;
-    height: 23px;
-    stroke: currentColor;
-    fill: none;
-    stroke-width: 2;
-    stroke-linecap: round;
+    display: block;
+    flex-shrink: 0;
 }
 .project-title {
     font-size: 13px;

@@ -90,3 +90,16 @@ npm.cmd run test:e2e
 - JSON v2 includes markers; v1 projects and autosaves can still be opened.
   Document preview, SVG and PNG share the same marker rendering.
 - Time Break is not yet implemented.
+
+## Branding and portable release
+
+After running `npm.cmd run build`, copy **dist/TimingSketch.html** to any
+supported browser environment. The header logo and tab favicon are embedded:
+the HTML has no dependency on the assets directory.
+
+For an optional Windows desktop shortcut, copy `dist/TimingSketch.ico` as
+well and choose it in the shortcut's Properties > Change Icon. Windows
+Explorer still uses the default browser's icon for ordinary .html files.
+
+The source artwork is in `src/assets/timingsketch.svg`; the corresponding
+multi-resolution Windows icon is `src/assets/TimingSketch.ico`.
