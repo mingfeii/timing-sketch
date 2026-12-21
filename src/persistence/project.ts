@@ -1,0 +1,24 @@
+import {blank, normalize, type Project, type Signal, type LogicValue} from '../core/model.js';
+const KEY='timingsketch.project.v1';
+const obj=(v:unknown):v is Record<string,unknown>=>typeof v==='object'&&v!==null;
+const integer=(v:unknown,min=0):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=min;
+export function parseProject(text:string):Project{
+ const p:unknown=JSON.parse(text);
+ if(!obj(p)||p.version!==1||typeof p.title!=='string'||!integer(p.duration,1)||!Array.isArray(p.signals))throw new Error('Invalid or unsupported project');
+ const duration=p.duration; const ids=new Set<string>();const signals:Signal[]=p.signals.map((s:unknown):Signal=>{
+  if(!obj(s)||typeof s.id!=='string'||!s.id||ids.has(s.id)||typeof s.name!=='string'||!s.name)throw new Error('Invalid signal');
+  ids.add(s.id);const base={id:s.id,name:s.name};
+  if(s.type==='clock'){if(!integer(s.period,2)||!integer(s.high,1)||s.high>=s.period||!integer(s.phase)||s.phase>=s.period||(s.initial!=='0'&&s.initial!=='1'))throw new Error('Invalid clock');return {...base,type:'clock',period:s.period,high:s.high,phase:s.phase,initial:s.initial};}
+  if((s.type!=='digital'&&s.type!=='bus')||!Array.isArray(s.transitions)||!s.transitions.length)throw new Error('Invalid waveform');
+  const transitions=s.transitions.map((t:unknown)=>{if(!obj(t)||!integer(t.time)||t.time>duration||typeof t.value!=='string'||(s.type==='digital'&&!['0','1','X','Z'].includes(t.value)))throw new Error('Invalid transition');return {time:t.time,value:t.value};});
+  if(s.type==='digital')return {...base,type:'digital',transitions:normalize(transitions.map(t=>({...t,value:t.value as LogicValue})))};
+  return {...base,type:'bus',transitions:normalize(transitions)};
+ });
+ return {...blank(),title:p.title,duration:p.duration,signals};
+}
+export function restore():Project|null{try{const data=localStorage.getItem(KEY);return data?parseProject(data):null}catch{return null}}
+export function autosave(p:Project){try{localStorage.setItem(KEY,JSON.stringify(p));}catch{/* private mode or quota */}}
+export function download(content:Blob,name:string){const url=URL.createObjectURL(content);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+export function save(p:Project){download(new Blob([JSON.stringify(p,null,2)],{type:'application/json'}),p.title.replace(/[^\p{L}\p{N} _-]/gu,'_')+'.timingsketch.json')}
+
+

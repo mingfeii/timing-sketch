@@ -1,0 +1,22 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {normalize,setRange,setSegment,valueAt,moveTransition,expand,blank,sample,TICKS} from '../dist/core/model.js';
+import {History} from '../dist/editor/history.js';
+import {zoomAround,cellAt,snapTick} from '../dist/interaction/coordinates.js';
+import {parseProject} from '../dist/persistence/project.js';
+import {toSVG} from '../dist/export/svg.js';
+import {clockValue,renderViewport} from '../dist/renderer/waveform.js';
+const base=[{time:0,value:'0'},{time:16,value:'1'},{time:48,value:'0'}];
+test('normalizes sorted unique transitions without redundant states',()=>{assert.deepEqual(normalize([{time:16,value:'0'},{time:0,value:'0'},{time:16,value:'1'},{time:32,value:'1'}]),base.slice(0,2));assert.throws(()=>normalize([{time:1,value:'0'}]));assert.throws(()=>normalize([{time:0,value:'0'},{time:1.5,value:'1'}]));});
+test('range paint preserves outside values',()=>{const out=setRange(base,8,24,'X');assert.deepEqual(out,[{time:0,value:'0'},{time:8,value:'X'},{time:24,value:'1'},{time:48,value:'0'}]);assert.equal(valueAt(out,24),'1');assert.deepEqual(base,[{time:0,value:'0'},{time:16,value:'1'},{time:48,value:'0'}]);});
+test('segment merge and edge clamp',()=>{assert.deepEqual(setSegment(base,20,'0'),[{time:0,value:'0'}]);assert.equal(moveTransition(base,1,100)[1].time,47);assert.equal(moveTransition(base,1,-2)[1].time,1);assert.deepEqual(moveTransition(base,0,10),base);});
+test('long holding segment stays sparse',()=>{assert.equal(setRange(base,10000,1000000,'1').length,5);});
+test('history groups drag and supports redo',()=>{const h=new History(blank());const a=h.current;h.begin();h.preview({...a,title:'first'});h.preview({...a,title:'last'});h.commit();h.undo();assert.equal(h.current.title,a.title);assert.equal(h.canUndo,false);h.redo();assert.equal(h.current.title,'last');h.undo();h.apply({...a,title:'branch'});assert.equal(h.canRedo,false);});
+test('history cancel restores snapshot',()=>{const h=new History(blank());h.begin();h.preview({...h.current,title:'temporary'});h.cancel();assert.equal(h.current.title,'Untitled');assert.equal(h.canUndo,false);});
+test('expansion preserves time coordinates and signal identity',()=>{const a=sample();const b=expand(a,a.duration);assert.ok(b.duration>a.duration);assert.equal(a.signals,b.signals);assert.equal(expand(a,0),a);});
+test('clock generation, tick snapping and zoom anchor',()=>{const s=sample().signals[0];assert.equal(clockValue(s,0),'0');assert.equal(clockValue(s,8),'1');assert.equal(clockValue(s,16),'0');assert.equal(snapTick(11,8),8);assert.equal(cellAt(15,8),8);assert.equal(zoomAround(4,8,100,20),220);});
+test('valid JSON round trip and malformed rejection',()=>{const p=sample();assert.deepEqual(parseProject(JSON.stringify(p)),p);assert.throws(()=>parseProject(JSON.stringify({...p,version:2})));assert.throws(()=>parseProject(JSON.stringify({...p,signals:[p.signals[0],p.signals[0]]})));});
+test('SVG exports entire project, retains labels as text, escapes markup',()=>{const p=sample();p.signals[1].name='<reset>';const svg=toSVG(p);assert.ok(svg.includes('&lt;reset&gt;'));assert.ok(svg.includes('m_data'));assert.ok(svg.includes('<text'));assert.ok(!svg.includes('pointer-line'));assert.ok(!svg.includes('selected-wave'));});
+test('viewport excludes hidden rows and clips distant transitions',()=>{const p=sample();const html=renderViewport(p,0,TICKS*4,4,4*64,64,null);assert.ok(html.includes('D0'));assert.ok(!html.includes('digital'));assert.ok(!html.includes('clock'));});
+
+test('register slice example preserves accepted data order through backpressure',()=>{const p=sample();const get=name=>p.signals.find(s=>s.name===name).transitions;const accepted=(prefix)=>{const a=[];for(let t=8;t<p.duration;t+=16)if(valueAt(get(prefix+'_valid'),t)==='1'&&valueAt(get(prefix+'_ready'),t)==='1')a.push(valueAt(get(prefix+'_data'),t));return a;};assert.deepEqual(accepted('s'),['D0','D1','D2','D3','D4','D5']);assert.deepEqual(accepted('m'),accepted('s'));});
