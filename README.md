@@ -1,59 +1,76 @@
 # TimingSketch
 
-轻量级、离线的 FPGA / ASIC / RTL 数字时序图草稿编辑器。用鼠标画信号，不需要编写波形字符串，也不执行 RTL 仿真。
+面向 FPGA / ASIC / RTL 工程师的离线数字电路时序草图工具。
+专注快速鼠标绘图、周期性波形编辑和可用于技术文档的导出，不执行 RTL 仿真。
 
-## 快速开始
+## 运行
 
-需要 Node.js 24 或更高版本。Phase 1 无运行时依赖，不需要 npm install，即可运行：
-
-```powershell
-node scripts/dev.mjs
-```
-
-浏览器打开 http://127.0.0.1:5173 。开发服务器仅提供本地静态文件。修改代码后重启服务。也可执行 node scripts/build.mjs 后直接双击 dist/TimingSketch.html，无需服务器。
+Node.js 24 或更新版本。在仓库根目录运行：
 
 ```powershell
-node scripts/build.mjs
-node --test tests/core.test.mjs
+npm.cmd install
+npm.cmd run dev
 ```
 
-在可连接 npm registry 的环境中，安装可选工具并执行严格类型检查和浏览器测试：
+打开终端打印的本地 URL（默认 http://127.0.0.1:5173）。
+端口占用时，可执行 `$env:PORT="5191"; npm.cmd run dev`。
+也可以执行 `npm.cmd run build` 后双击 `dist/TimingSketch.html`，无需服务器。
+生成物不要手动修改；也不要提交 node_modules 或 dist。
+
+## 当前编辑操作
+
+| 工具/快捷键 | 用途 |
+| --- | --- |
+| Draw (D) | 数字波形点击或拖拽，默认 Toggle；Bus 点击或拖拽范围后输入标签 |
+| Select (V) | 从任意参考线或边沿框选单行/多行时间区间；双击 Bus 标签修改数据 |
+| Edge (E) | 专门拖动波形变化沿和 Bus 边界，避免框选时误修改脉宽 |
+| Pan / Space | 拖动平移；Ctrl+滚轮以鼠标为中心缩放 |
+| Snap | 默认 1/2 cycle，可选整周期、1/4、1/8、Off（1 tick） |
+| Ctrl+C / Ctrl+V | 复制、粘贴选区到相同类型的行布局；无选区复制整条信号 |
+| R / Ctrl+D | 批量重复 / 追加一份相同波形 |
+| 填充柄 | 选区右下角向右拖动，实时预览周期复制 |
+| 移动柄 / Alt+拖拽 | 选区顶部控制柄或 Alt+拖选区内部整体移位 |
+| Shift+拖拽 | 在 Select 模式强制重新框选（包括控制柄位置） |
+| 左右箭头 | 移动选区一个吸附单位；Shift+箭头为整周期 |
+| 0、1、X、Z、I | 设选区 Digital 电平，I 反转 0/1 |
+| Time… | 全局插入/删除时间列；也可右键时间轴 |
+| Add > Import RTL ports… | 批量导入常见 ANSI 端口或信号名；向量为 Bus |
+| Ctrl+Z / Ctrl+Y | 撤销/重做；Escape 取消 |
+| F | 适应当前画布 |
+| New / Open / Save | 本地工程 JSON，新建、读取、保存；localStorage 自动恢复 |
+
+Clock 自动生成、连续运行，不参与多行块移动和时间插入/删除。
+区间复制、移动、重复覆盖目标时间内的原数据，区间外保持不变。
+RTL 导入不是编译器，不支持复杂接口、宏展开。
+
+## 文档预览与导出
+
+点击顶部 **Export…** 打开预览，选择：
+
+- 时间范围：完整画布、自动裁去尾部空白、选区时间范围、自定义起止周期。
+  自动裁剪按最后一个非 Clock 变化点之后保留一周期推断；若需要展示长时间保持状态，请用完整或自定义范围。
+- 彩色或黑白，白色或透明背景。
+- SVG 保留可编辑文本；PNG 支持 1x 至 4x，过大的图像会提示缩小范围或分辨率。
+
+预览不改变工程或历史，不包含编辑辅助线、选区及控制柄。
+
+## 开发维护
+
+- [AGENTS.md](AGENTS.md)：后续 AI / 人类开发规则、模块地图、验证流程。
+- [DESIGN.md](DESIGN.md)：数据及交互设计。
+- [ROADMAP.md](ROADMAP.md)：阶段进度。
+- [REGISTER_SLICE.md](REGISTER_SLICE.md)：Ready/Valid 示例时序与推导。
 
 ```powershell
-npm install
-npm run typecheck
-npx playwright install chromium
-npm run test:e2e
+npm.cmd run typecheck
+npm.cmd test
+npx.cmd playwright test --list
+npm.cmd run test:e2e
 ```
 
-## Phase 1 操作方式
+首次运行浏览器测试需 `npx.cmd playwright install chromium`；
+已安装 Edge 时可选 `$env:PLAYWRIGHT_CHANNEL="msedge"; npm.cmd run test:e2e`。
+当前开发环境中，浏览器自动化无法启动，端到端用例已建立但尚未实际验证。
 
-- 启动时显示 Ready/Valid 寄存器切片构思示例（非特定 RTL 的仿真结果）。
-- Add 添加 Clock / Digital / Bus；点击名称选中，在属性面板重命名或调整 Clock 参数。
-- Draw 默认切换单个网格单元，拖动保持按下时确定的电平；可指定 0、1、X、Z。
-- Select 拖动数字或总线变化点。双击 Bus 区间修改标签，右键菜单可插入总线标签区间。
-- 信号行拖放排序；中键、Pan 或 Space+左键平移；Ctrl+滚轮以鼠标为中心缩放。
-- Snap 1、1/2、1/4 周期或关闭网格（仍以 1 tick 为最小精度）。
-- Ctrl+Z / Ctrl+Y 撤销重做；Ctrl+C / Ctrl+V 复制整条选中信号；Delete 删除信号。
-- New、Open、Save 管理 JSON 本地工程。浏览器 localStorage 自动保存。
-- Export SVG 导出整个当前时间范围，非视口截图。默认白底彩色文字矢量图。
-- 主题切换、可折叠属性面板、固定时间轴和信号列表。
-
-## 工程结构
-
-- src/core：稀疏变化点与工程模型
-- src/editor：历史事务
-- src/renderer：SVG 可见区域波形
-- src/interaction：时间、吸附、缩放坐标
-- src/components：界面结构
-- src/persistence：JSON、自动恢复
-- src/export：SVG 文档输出
-- tests：核心回归与 Playwright 测试
-
-详细设计见 DESIGN.md，阶段计划见 ROADMAP.md。
-
-## 当前环境说明
-
-最初建议 React/Vite/Vitest，但当前构建环境无法访问 npm registry，也限制创建 Git 元数据。因此此版本采用原生 TypeScript DOM 与 SVG、Node 类型擦除静态构建和 Node test runner，保持核心与界面解耦。tsconfig 已启用 strict，已借助 VS Code 内置 TypeScript 6.0.3 编译器 API 完成严格类型检查（0 diagnostics）；核心测试通过，Edge 单文件界面及直接拖绘通过手动验收。Playwright 测试需在可安装工具的环境运行。没有引入后端或外部网络资源。
-
-
+现阶段 Waveform、编辑命令、导出、持久化、界面组件使用模块化原生 TypeScript + SVG。
+保留严格类型检查与稀疏整数 tick 数据结构；不引入大型框架迁移或后端。

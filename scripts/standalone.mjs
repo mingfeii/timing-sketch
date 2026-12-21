@@ -3,13 +3,18 @@ import {posix} from 'node:path';
 // Deliberately small fixed-module bundler for this dependency-free application.
 // Build fails rather than silently accepting an unsupported import/export syntax.
 const modules = [
- ['core/model.js','TICKS uid newSignal blank normalize indexAt valueAt setRange setSegment moveTransition updateSignal expand sample'],
+ ['core/model.js','TICKS uid newSignal blank normalize indexAt valueAt setRange setSegment moveTransition insertTransition deleteTransition copyRange pasteRange repeatRange clearRange updateSignal expand sample'],
+ ['core/ports.js','parsePorts makePorts'],
  ['editor/history.js','History'],
- ['interaction/coordinates.js','ROW DEFAULT_SCALE MIN_SCALE MAX_SCALE timeAt snapTick cellAt zoomAround'],
- ['renderer/waveform.js','esc clockValue wave grid renderViewport'],
+ ['editor/range.js','captureRange pasteClip eraseRange repeatClip rangeIds makeRange captureBlock blockTargets pasteBlock eraseBlock moveBlock setBlockLevel editTime'],
+ ['interaction/coordinates.js','ROW DEFAULT_SCALE MIN_SCALE MAX_SCALE DEFAULT_SNAP timeAt snapTick cellAt zoomAround nearestEdge edgeTarget'],
+ ['renderer/waveform.js','esc clockValue wave grid renderViewport renderEditOverlay'],
  ['persistence/project.js','parseProject restore autosave download save'],
- ['export/svg.js','toSVG'],
+ ['export/svg.js','suggestedDocumentEnd renderDocument toSVG'],
+ ['export/png.js','pngDimensions toPNG'],
+ ['components/export-dialog.js','exportDialogMarkup openExportDialog'],
  ['components/layout.js','layout'],
+ ['components/signal-properties.js','renderSignalProperties'],
  ['main.js','']
 ];
 let program='const modules=Object.create(null);\n';
@@ -20,7 +25,7 @@ for(const [file, names] of modules){
    if(!modules.some(([name])=>name===target))throw new Error('Unknown module: '+target);
    return 'const {'+bindings+'}=modules['+JSON.stringify(target)+'];';
  });
- body=body.replace(/^export\s+(?=(?:function|class|const)\b)/gm,'');
+ body=body.replace(/^export\s+(?=(?:async\s+function|function|class|const)\b)/gm,'');
  if(/^\s*(?:import|export)\s/m.test(body))throw new Error('Unsupported module syntax: '+file);
  program+='modules['+JSON.stringify(file)+']=(()=>{\n'+body+'\nreturn {'+names.split(' ').filter(Boolean).join(',')+'};\n})();\n';
 }

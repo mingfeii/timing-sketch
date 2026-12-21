@@ -1,89 +1,966 @@
-import {TICKS,blank,sample,newSignal,uid,updateSignal,expand,valueAt,indexAt,setRange,setSegment,moveTransition, type Signal,type Project,type LogicValue} from './core/model.js';
-import {History} from './editor/history.js';
-import {ROW,DEFAULT_SCALE,MIN_SCALE,MAX_SCALE,timeAt,snapTick,cellAt,zoomAround} from './interaction/coordinates.js';
-import {grid,renderViewport,esc} from './renderer/waveform.js';
-import {autosave,restore,save,parseProject,download} from './persistence/project.js';
-import {toSVG} from './export/svg.js';
-import {layout} from './components/layout.js';
-const get=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
-get('app').innerHTML=layout();
-const svg=document.getElementById('wave-svg') as unknown as SVGSVGElement,axis=document.getElementById('axis-svg') as unknown as SVGSVGElement;
-const scroll=get('scroll'),spacer=get('canvas-spacer'),inner=get('signal-inner'),props=get('properties'),menu=get('menu'),title=get<HTMLInputElement>('title');
-type Mode='select'|'draw'|'pan';let mode:Mode='draw',scale=DEFAULT_SCALE,selected:string|null=null,snap=16,pointerTick:number|null=null,space=false,clipboard:Signal|null=null,dragId:string|null=null;
-let history=new History(restore()??sample());
-let toastTimer=0;
-const p=()=>history.current, signal=()=>p().signals.find(s=>s.id===selected);
-function toast(message:string){get('toast').textContent=message;get('toast').classList.remove('hidden');clearTimeout(toastTimer);toastTimer=window.setTimeout(()=>get('toast').classList.add('hidden'),2400);}
-function modeSet(m:Mode){mode=m;for(const name of ['select','draw','pan'])get(name).classList.toggle('active',name===mode);svg.setAttribute('class','wave-svg '+m);get('mode-status').textContent=m==='draw'?'Draw · drag to paint':m==='select'?'Select · drag boundaries':'Pan · drag canvas';}
-function renderCanvas(){
- spacer.style.width=Math.max(scroll.clientWidth,Math.ceil(p().duration*scale))+'px';spacer.style.height=Math.max(scroll.clientHeight,p().signals.length*ROW)+'px';
- const w=scroll.clientWidth,h=scroll.clientHeight,from=scroll.scrollLeft/scale,to=Math.min(p().duration,from+w/scale);
- svg.setAttribute('width',String(w));svg.setAttribute('height',String(h));svg.setAttribute('viewBox','0 0 '+w+' '+h);
- svg.innerHTML=renderViewport(p(),from,to,scale,scroll.scrollTop,h,selected)+(pointerTick!==null&&pointerTick>=from&&pointerTick<=to?'<path class="pointer-line" d="M '+((pointerTick-from)*scale)+' 0 V '+h+'"/>':'');
- axis.setAttribute('width',String(w));axis.setAttribute('viewBox','0 0 '+w+' 37');axis.innerHTML=grid(from,to,scale,37).labels;
- inner.style.transform='translateY('+(-scroll.scrollTop)+'px)';
- get('empty').classList.toggle('hidden',p().signals.length!==0);
- get('zoom-reset').textContent=Math.round(scale/DEFAULT_SCALE*100)+'%';
- get('count-status').textContent=p().signals.length+' signals · '+Number((p().duration/TICKS).toFixed(2))+' cycles';
- get('selection-status').textContent=signal()?.name??'—';
+import { TICKS, blank, sample, newSignal, uid, updateSignal, expand, valueAt, setRange, setSegment, moveTransition, insertTransition, deleteTransition, type Signal, type Project, type LogicValue } from './core/model.js';
+import { History } from './editor/history.js';
+import { rangeIds, makeRange, captureBlock, blockTargets, pasteBlock, eraseBlock, moveBlock, setBlockLevel, editTime, type WaveRange, type BlockClip } from './editor/range.js';
+import { makePorts } from './core/ports.js';
+import { ROW, DEFAULT_SCALE, DEFAULT_SNAP, MIN_SCALE, MAX_SCALE, timeAt, snapTick, zoomAround, nearestEdge, edgeTarget } from './interaction/coordinates.js';
+import { grid, renderViewport, renderEditOverlay, esc } from './renderer/waveform.js';
+import { autosave, restore, save, parseProject } from './persistence/project.js';
+import { openExportDialog } from './components/export-dialog.js';
+import { layout } from './components/layout.js';
+import { renderSignalProperties } from './components/signal-properties.js';
+const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+get('app').innerHTML = layout();
+const svg = document.getElementById('wave-svg') as unknown as SVGSVGElement, axis = document.getElementById('axis-svg') as unknown as SVGSVGElement;
+const scroll = get('scroll'), spacer = get('canvas-spacer'), inner = get('signal-inner'), props = get('properties'), menu = get('menu'), title = get<HTMLInputElement>('title');
+// Ephemeral editor state. Only History.current is serialized.
+type Mode = 'select' | 'edge' | 'draw' | 'pan';
+let mode: Mode = 'draw';
+let scale = DEFAULT_SCALE;
+let selected: string | null = null;
+let snap = DEFAULT_SNAP;
+let pointerTick: number | null = null;
+let space = false;
+let clipboard: Signal | null = null;
+let rangeClip: BlockClip | null = null;
+let range: WaveRange | null = null;
+let cursor: number | null = null;
+let dragId: string | null = null;
+let history = new History(restore() ?? sample());
+let toastTimer = 0, lastBusLabel = 'DATA';
+const p = () => history.current, signal = () => p().signals.find(s => s.id === selected);
+function toast(message: string) {
+    get('toast').textContent = message;
+    get('toast').classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => get('toast').classList.add('hidden'), 2400);
 }
-function renderList(){inner.innerHTML=p().signals.map(s=>'<div class="signal-row '+(s.id===selected?'selected':'')+'" draggable="true" data-id="'+esc(s.id)+'"><span class="grip">⠿</span><div class="signal-detail"><div class="signal-name">'+esc(s.name)+'</div><div class="signal-type">'+s.type+'</div></div><button data-delete="'+esc(s.id)+'" title="Delete signal">×</button></div>').join('');}
-function renderProps(){
- const s=signal();if(!s){props.innerHTML='<h3>No signal selected</h3><p class="hint">Select a signal to edit its properties. Draw mode paints one cell at a time; Select mode moves boundaries.</p><button class="outline" id="empty-add">+ Add signal</button>';get('empty-add').onclick=()=>addMenu(get('empty-add'));return;}
- props.innerHTML='<h3>'+esc(s.name)+'</h3><div class="field"><label for="name-edit">Signal name</label><input id="name-edit" type="text" value="'+esc(s.name)+'"></div><div class="field"><label>Type</label><span class="badge">'+s.type.toUpperCase()+'</span></div>'+(s.type==='clock'?'<div class="field"><label for="period">Period (cycles)</label><input type="number" id="period" min="0.125" step="0.0625" value="'+s.period/TICKS+'"></div><div class="field"><label for="duty">High duty (%)</label><input type="number" id="duty" min="1" max="99" value="'+Math.round(s.high/s.period*100)+'"></div><div class="field"><label for="phase">Phase (cycles)</label><input type="number" id="phase" min="0" step="0.0625" value="'+s.phase/TICKS+'"></div><div class="field"><label for="initial">Start level</label><select id="initial"><option value="0" '+(s.initial==='0'?'selected':'')+'>Low (0)</option><option value="1" '+(s.initial==='1'?'selected':'')+'>High (1)</option></select></div>':s.type==='bus'?'<p class="hint">Double-click a data interval to change its label. In Select mode, drag a boundary to change its duration.</p>':'<p class="hint">Click or drag to paint using the selected level. Use Select mode to move transitions.</p>')+'<button id="duplicate" class="outline">Duplicate</button> <button id="delete-property" class="danger">Delete</button>';
- get<HTMLInputElement>('name-edit').onchange=e=>{const name=(e.target as HTMLInputElement).value.trim();if(name)apply(updateSignal(p(),s.id,v=>({...v,name})));else renderProps();};
- if(s.type==='clock'){const change=()=>{const period=Math.max(2,Math.round(Number(get<HTMLInputElement>('period').value)*TICKS)),high=Math.max(1,Math.min(period-1,Math.round(period*Number(get<HTMLInputElement>('duty').value)/100))),phase=Math.max(0,Math.min(period-1,Math.round(Number(get<HTMLInputElement>('phase').value)*TICKS)));const initial=get<HTMLSelectElement>('initial').value as '0'|'1';if([period,high,phase].every(Number.isSafeInteger))apply(updateSignal(p(),s.id,v=>v.type==='clock'?{...v,period,high,phase,initial}:v));else renderProps();};for(const id of ['period','duty','phase','initial'])get(id).onchange=change;}
- get('duplicate').onclick=()=>duplicate(s);get('delete-property').onclick=()=>remove(s.id);
+function modeSet(m: Mode) {
+    mode = m;
+    for (const name of ['select', 'edge', 'draw', 'pan'])
+        get(name).classList.toggle('active', name === mode);
+    svg.setAttribute('class', 'wave-svg ' + m);
+    get('mode-status').textContent = m === 'draw' ? 'Draw · drag to paint' : m === 'select' ? 'Select · drag to select; Alt+drag to move' : m === 'edge' ? 'Edge · drag transitions' : 'Pan · drag canvas';
+    if (m !== 'select') {
+        range = null;
+        cursor = null;
+    }
+    renderCanvas();
 }
-function refresh(){title.value=p().title;if(!signal())selected=null;renderList();renderProps();renderCanvas();(get('undo') as HTMLButtonElement).disabled=!history.canUndo;(get('redo') as HTMLButtonElement).disabled=!history.canRedo;}
-function apply(next:Project){history.apply(next);autosave(p());refresh();}
-function choose(id:string|null){if(selected===id)return;selected=id;renderList();renderProps();renderCanvas();}
-function remove(id:string){if(selected===id)selected=null;apply({...p(),signals:p().signals.filter(s=>s.id!==id)});}
-function duplicate(s:Signal){const copy={...structuredClone(s),id:uid(),name:s.name+'_copy'};selected=copy.id;apply({...p(),signals:[...p().signals,copy]});}
-function add(type:Signal['type']){const s=newSignal(type,type==='clock'?'clk_'+(p().signals.length+1):type==='bus'?'data_'+(p().signals.length+1):'signal_'+(p().signals.length+1));selected=s.id;apply({...p(),signals:[...p().signals,s]});scroll.scrollTop=scroll.scrollHeight;}
-function showMenu(x:number,y:number,items:[string,()=>void][]){menu.innerHTML='';for(const [name,fn] of items){const b=document.createElement('button');b.textContent=name;b.onclick=()=>{menu.hidden=true;fn()};menu.append(b);}menu.hidden=false;menu.style.left=Math.min(x,window.innerWidth-menu.offsetWidth-8)+'px';menu.style.top=Math.min(y,window.innerHeight-menu.offsetHeight-8)+'px';}
-function addMenu(el:HTMLElement){const r=el.getBoundingClientRect();showMenu(r.left,r.bottom+4,[['Clock',()=>add('clock')],['Digital',()=>add('digital')],['Bus',()=>add('bus')]]);}
-function promptEdit(text:string,initial:string,callback:(v:string)=>void){const dialog=get<HTMLDialogElement>('edit-dialog'),input=get<HTMLInputElement>('edit-value');get('edit-heading').textContent=text;input.value=initial;dialog.returnValue='';dialog.onclose=()=>{if(dialog.returnValue==='ok'&&input.value.trim())callback(input.value.trim());};dialog.showModal();input.select();}
-function editBus(s:Signal,tick:number){if(s.type!=='bus')return;promptEdit('Bus data label',valueAt(s.transitions,tick),v=>apply(updateSignal(p(),s.id,x=>x.type==='bus'?{...x,transitions:setSegment(x.transitions,tick,v)}:x)));}
-function zoom(next:number,x=scroll.clientWidth/2){const old=scale;scale=Math.max(MIN_SCALE,Math.min(MAX_SCALE,next));const newScroll=zoomAround(old,scale,scroll.scrollLeft,x);renderCanvas();scroll.scrollLeft=newScroll;renderCanvas();}
-function point(e:PointerEvent|MouseEvent){const r=svg.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top,tick:timeAt(e.clientX-r.left,scroll.scrollLeft,scale),row:Math.floor((e.clientY-r.top+scroll.scrollTop)/ROW)};}
-type Drag={kind:'paint';id:string;start:number;value:LogicValue;original:Project}|{kind:'edge';id:string;index:number;original:Project}|{kind:'pan';x:number;y:number;left:number;top:number};
-let drag:Drag|null=null,lastPointer:{clientX:number;clientY:number}|null=null,raf=0;
-function updateDrag(x:number,y:number){if(!drag)return;const r=svg.getBoundingClientRect();if(drag.kind==='pan'){scroll.scrollLeft=drag.left+drag.x-x;scroll.scrollTop=drag.top+drag.y-y;return;}
- const tick=timeAt(Math.max(0,Math.min(scroll.clientWidth,x-r.left)),scroll.scrollLeft,scale);pointerTick=snapTick(tick,snap);
- if(drag.kind==='paint'){const d=drag;const end=cellAt(tick,snap),a=Math.min(d.start,end),b=Math.max(d.start,end)+snap;const next=updateSignal(d.original,d.id,s=>s.type==='digital'?{...s,transitions:setRange(s.transitions,a,b,d.value)}:s);history.preview(expand({...next,duration:Math.max(next.duration,p().duration)},b));}
- else {const d=drag;const target=snapTick(tick,snap);const next=updateSignal(d.original,d.id,s=>s.type==='clock'?s:s.type==='digital'?{...s,transitions:moveTransition(s.transitions,d.index,target)}:{...s,transitions:moveTransition(s.transitions,d.index,target)});history.preview(expand({...next,duration:Math.max(next.duration,p().duration)},target));}
- renderCanvas();}
-function autoscroll(){if(!drag||drag.kind==='pan'||!lastPointer)return;const r=scroll.getBoundingClientRect(),dx=lastPointer.clientX>r.right-25?14:lastPointer.clientX<r.left+25?-14:0;if(dx){const before=scroll.scrollLeft;scroll.scrollLeft+=dx;if(dx>0&&before===scroll.scrollLeft){history.preview(expand(p(),p().duration));renderCanvas();scroll.scrollLeft+=dx;}updateDrag(lastPointer.clientX,lastPointer.clientY);}raf=requestAnimationFrame(autoscroll);}
-svg.addEventListener('pointerdown',e=>{if(e.button===2)return;menu.hidden=true;const pos=point(e);if(e.button===1||space||mode==='pan'){drag={kind:'pan',x:e.clientX,y:e.clientY,left:scroll.scrollLeft,top:scroll.scrollTop};}
- else if(e.button===0){const s=p().signals[pos.row];if(!s)return;choose(s.id);if(s.type==='clock')return;
- if(mode==='select'){const i=indexAt<string>(s.transitions,pos.tick);const candidates=[i,i+1].filter(j=>j>0&&j<s.transitions.length);const edge=candidates.find(j=>Math.abs((s.transitions[j]!.time-pos.tick)*scale)<=8);if(edge!==undefined){history.begin();drag={kind:'edge',id:s.id,index:edge,original:p()};}}
- else if(s.type==='digital'){const start=cellAt(pos.tick,snap);const val=get<HTMLSelectElement>('level').value;const value=(val==='toggle'?(valueAt(s.transitions,start)==='1'?'0':'1'):val) as LogicValue;history.begin();drag={kind:'paint',id:s.id,start,value,original:p()};updateDrag(e.clientX,e.clientY);}
- }
- if(drag){e.preventDefault();svg.setPointerCapture(e.pointerId);lastPointer={clientX:e.clientX,clientY:e.clientY};raf=requestAnimationFrame(autoscroll);}});
-svg.addEventListener('pointermove',e=>{const pos=point(e);pointerTick=snapTick(pos.tick,snap);get('time-status').textContent=(pos.tick/TICKS).toFixed(2)+' cycles';if(drag){lastPointer={clientX:e.clientX,clientY:e.clientY};updateDrag(e.clientX,e.clientY);}else renderCanvas();});
-function finish(cancel=false){if(!drag)return;cancelAnimationFrame(raf);if(drag.kind!=='pan'){if(cancel)history.cancel();else history.commit();autosave(p());refresh();}drag=null;lastPointer=null;}
-svg.addEventListener('pointerup',()=>finish());svg.addEventListener('pointercancel',()=>finish(true));svg.addEventListener('lostpointercapture',()=>finish());svg.addEventListener('pointerleave',()=>{if(!drag){pointerTick=null;renderCanvas();}});
-svg.addEventListener('dblclick',e=>{const pos=point(e),s=p().signals[pos.row];if(s)editBus(s,pos.tick);});
-svg.addEventListener('contextmenu',e=>{e.preventDefault();const pos=point(e),s=p().signals[pos.row];if(!s)return;choose(s.id);const actions:[string,()=>void][]=[];if(s.type==='bus')actions.push(['Edit label',()=>editBus(s,pos.tick)],['Insert boundary',()=>promptEdit('New bus segment','DATA',v=>apply(updateSignal(p(),s.id,x=>{if(x.type!=='bus')return x;const start=cellAt(pos.tick,snap);return {...x,transitions:setRange(x.transitions,start,start+snap,v)};})))]);if(s.type==='digital')for(const val of ['0','1','X','Z'] as LogicValue[])actions.push(['Set '+val,()=>{const start=cellAt(pos.tick,snap);apply(updateSignal(p(),s.id,x=>x.type==='digital'?{...x,transitions:setRange(x.transitions,start,start+snap,val)}:x));}]);actions.push(['Duplicate signal',()=>duplicate(s)],['Delete signal',()=>remove(s.id)]);showMenu(e.clientX,e.clientY,actions);});
-scroll.addEventListener('scroll',renderCanvas);scroll.addEventListener('wheel',e=>{if(e.ctrlKey){e.preventDefault();zoom(scale*Math.exp(-e.deltaY*.002),e.clientX-scroll.getBoundingClientRect().left);}}, {passive:false});
-inner.addEventListener('click',e=>{const el=e.target as HTMLElement,del=el.closest<HTMLElement>('[data-delete]');if(del){remove(del.dataset.delete!);return;}const row=el.closest<HTMLElement>('[data-id]');if(row)choose(row.dataset.id!);});
-inner.addEventListener('dblclick',e=>{const row=(e.target as HTMLElement).closest<HTMLElement>('[data-id]');if(row){choose(row.dataset.id!);get<HTMLInputElement>('name-edit')?.focus();get<HTMLInputElement>('name-edit')?.select();}});
-inner.addEventListener('dragstart',e=>{dragId=(e.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id??null;if(dragId)e.dataTransfer?.setData('text/plain',dragId);});
-inner.addEventListener('dragover',e=>e.preventDefault());inner.addEventListener('drop',e=>{e.preventDefault();const target=(e.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id;if(!dragId||!target||dragId===target)return;const list=[...p().signals],i=list.findIndex(s=>s.id===dragId),j=list.findIndex(s=>s.id===target);if(i<0||j<0)return;const moved=list.splice(i,1)[0]!;list.splice(j,0,moved);apply({...p(),signals:list});dragId=null;});
-const click=(id:string,fn:()=>void)=>get(id).onclick=fn;
-click('add',()=>addMenu(get('add')));for(const m of ['draw','select','pan'] as Mode[])click(m,()=>modeSet(m));
-get<HTMLSelectElement>('snap').onchange=e=>{snap=Number((e.target as HTMLSelectElement).value)};
-title.onchange=()=>apply({...p(),title:title.value.trim()||'Untitled'});
-click('undo',()=>{history.undo();autosave(p());refresh();});click('redo',()=>{history.redo();autosave(p());refresh();});
-function replace(next:Project){history=new History(next);selected=null;scroll.scrollLeft=0;scroll.scrollTop=0;scale=DEFAULT_SCALE;autosave(p());refresh();}
-click('new',()=>{if(confirm('Create a new project? Save the current one first if needed.'))replace(blank())});click('sample',()=>{if(confirm('Load the register slice example? This replaces the current project.'))replace(sample())});click('save',()=>{save(p());toast('Project saved')});click('open',()=>get<HTMLInputElement>('file').click());get<HTMLInputElement>('file').onchange=async e=>{const input=e.target as HTMLInputElement;const f=input.files?.[0];if(f)try{replace(parseProject(await f.text()));toast('Project opened')}catch(error){toast(error instanceof Error?error.message:'Unable to open project')}input.value='';};
-click('export',()=>{download(new Blob([toSVG(p())],{type:'image/svg+xml;charset=utf-8'}),'timingsketch.svg');toast('SVG exported')});
-click('zoom-in',()=>zoom(scale*1.25));click('zoom-out',()=>zoom(scale/1.25));click('zoom-reset',()=>zoom(DEFAULT_SCALE));click('fit',()=>{zoom(scroll.clientWidth/p().duration,0);scroll.scrollLeft=0;renderCanvas()});
-function properties(){get('workspace').classList.toggle('no-properties');requestAnimationFrame(renderCanvas);}click('properties-toggle',properties);click('close-properties',properties);
-click('theme',()=>{const next=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=next;try{localStorage.setItem('timingsketch.theme',next)}catch{}});try{document.documentElement.dataset.theme=localStorage.getItem('timingsketch.theme')??'light'}catch{}
-document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target as Node)&&!(e.target as HTMLElement).closest('#add,#empty-add'))menu.hidden=true;});
-document.addEventListener('keydown',e=>{if((e.target as HTMLElement).matches('input,select,textarea')||get<HTMLDialogElement>('edit-dialog').open)return;if(e.code==='Space'){space=true;e.preventDefault();}const mod=e.ctrlKey||e.metaKey,key=e.key.toLowerCase();if(mod&&key==='z'){e.preventDefault();get(e.shiftKey?'redo':'undo').click()}else if(mod&&key==='y'){e.preventDefault();get('redo').click()}else if(mod&&key==='s'){e.preventDefault();save(p())}else if(mod&&key==='c'&&signal()){e.preventDefault();clipboard=structuredClone(signal()!);toast('Signal copied')}else if(mod&&key==='v'&&clipboard){e.preventDefault();duplicate(clipboard)}else if(key==='delete'&&selected){e.preventDefault();remove(selected)}else if(!mod&&key==='v')modeSet('select');else if(!mod&&key==='d')modeSet('draw');else if(key==='escape'){menu.hidden=true;finish(true);}});document.addEventListener('keyup',e=>{if(e.code==='Space')space=false});window.addEventListener('blur',()=>{space=false;finish(true)});
-new ResizeObserver(renderCanvas).observe(scroll);modeSet('draw');selected=p().signals.find(s=>s.type==='digital')?.id??null;refresh();
-
-
+// Viewport rendering: scrolling never mutates the project.
+function renderCanvas() {
+    spacer.style.width = Math.max(scroll.clientWidth, Math.ceil(p().duration * scale)) + 'px';
+    spacer.style.height = Math.max(scroll.clientHeight, p().signals.length * ROW) + 'px';
+    const w = scroll.clientWidth, h = scroll.clientHeight, from = scroll.scrollLeft / scale, to = Math.min(p().duration, from + w / scale);
+    svg.setAttribute('width', String(w));
+    svg.setAttribute('height', String(h));
+    svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+    svg.innerHTML = renderViewport(p(), from, to, scale, scroll.scrollTop, h, selected) + (mode === 'select' || mode === 'edge' || (mode === 'draw' && range !== null) ? renderEditOverlay(p(), from, to, scale, scroll.scrollTop, h, selected, range, cursor, mode !== 'draw', mode === 'edge') : '') + (pointerTick !== null && pointerTick >= from && pointerTick <= to ? '<path class="pointer-line" d="M ' + ((pointerTick - from) * scale) + ' 0 V ' + h + '"/>' : '');
+    axis.setAttribute('width', String(w));
+    axis.setAttribute('viewBox', '0 0 ' + w + ' 37');
+    axis.innerHTML = grid(from, to, scale, 37).labels;
+    inner.style.transform = 'translateY(' + (-scroll.scrollTop) + 'px)';
+    get('empty').classList.toggle('hidden', p().signals.length !== 0);
+    get('zoom-reset').textContent = Math.round(scale / DEFAULT_SCALE * 100) + '%';
+    get('count-status').textContent = p().signals.length + ' signals · ' + Number((p().duration / TICKS).toFixed(2)) + ' cycles';
+    get<HTMLButtonElement>('repeat').disabled = mode !== 'select' || !range;
+    get('selection-status').textContent = (signal()?.name ?? '—') + (range ? ' · ' + rangeIds(range).length + ' row(s) · ' + range.start / TICKS + '–' + range.end / TICKS + ' cycles' : '');
+}
+function renderList() {
+    inner.innerHTML = p().signals.map(s => '<div class="signal-row ' + (s.id === selected ? 'selected' : '') + '" draggable="true" data-id="' + esc(s.id) + '"><span class="grip">⠿</span><div class="signal-detail"><div class="signal-name">' + esc(s.name) + '</div><div class="signal-type">' + s.type + '</div></div><button data-delete="' + esc(s.id) + '" title="Delete signal">×</button></div>').join('');
+}
+function renderProps() {
+    const current = signal();
+    renderSignalProperties(props, current, {
+        add: addMenu,
+        update: change => {
+            if (current)
+                apply(updateSignal(p(), current.id, change));
+        },
+        duplicate: () => {
+            if (current)
+                duplicate(current);
+        },
+        remove: () => {
+            if (current)
+                remove(current.id);
+        },
+        refresh: renderProps
+    });
+}
+function refresh() {
+    title.value = p().title;
+    if (!signal()) {
+        selected = null;
+        range = null;
+        cursor = null;
+    }
+    if (range && (range.end > p().duration || rangeIds(range).some(id => !p().signals.some(s => s.id === id))))
+        range = null;
+    renderList();
+    renderProps();
+    renderCanvas();
+    (get('undo') as HTMLButtonElement).disabled = !history.canUndo;
+    (get('redo') as HTMLButtonElement).disabled = !history.canRedo;
+}
+function apply(next: Project) {
+    history.apply(next);
+    autosave(p());
+    refresh();
+}
+function choose(id: string | null) {
+    if (selected === id)
+        return;
+    selected = id;
+    range = null;
+    cursor = null;
+    renderList();
+    renderProps();
+    renderCanvas();
+}
+function remove(id: string) {
+    if (selected === id) {
+        selected = null;
+        range = null;
+        cursor = null;
+    }
+    apply({ ...p(), signals: p().signals.filter(s => s.id !== id) });
+}
+function duplicate(s: Signal) {
+    const copy = { ...structuredClone(s), id: uid(), name: s.name + '_copy' };
+    selected = copy.id;
+    range = null;
+    cursor = null;
+    apply({ ...p(), signals: [...p().signals, copy] });
+}
+function add(type: Signal['type']) {
+    const s = newSignal(type, type === 'clock' ? 'clk_' + (p().signals.length + 1) : type === 'bus' ? 'data_' + (p().signals.length + 1) : 'signal_' + (p().signals.length + 1));
+    selected = s.id;
+    range = null;
+    cursor = null;
+    apply({ ...p(), signals: [...p().signals, s] });
+    scroll.scrollTop = scroll.scrollHeight;
+}
+function showMenu(x: number, y: number, items: [
+    string,
+    () => void
+][]) {
+    menu.innerHTML = '';
+    for (const [name, fn] of items) {
+        const b = document.createElement('button');
+        b.textContent = name;
+        b.onclick = () => {
+            menu.hidden = true;
+            fn();
+        };
+        menu.append(b);
+    }
+    menu.hidden = false;
+    menu.style.left = Math.min(x, window.innerWidth - menu.offsetWidth - 8) + 'px';
+    menu.style.top = Math.min(y, window.innerHeight - menu.offsetHeight - 8) + 'px';
+}
+function addMenu(el: HTMLElement) {
+    const r = el.getBoundingClientRect();
+    showMenu(r.left, r.bottom + 4, [['Clock', () => add('clock')], ['Digital', () => add('digital')], ['Bus', () => add('bus')], ['Import RTL ports…', importPorts]]);
+}
+function promptEdit(text: string, initial: string, callback: (v: string) => void, onCancel?: () => void) {
+    const dialog = get<HTMLDialogElement>('edit-dialog'), input = get<HTMLInputElement>('edit-value');
+    get('edit-heading').textContent = text;
+    input.value = initial;
+    dialog.returnValue = '';
+    dialog.onclose = () => {
+        if (dialog.returnValue === 'ok' && input.value.trim())
+            callback(input.value.trim());
+        else
+            onCancel?.();
+    };
+    dialog.showModal();
+    input.select();
+}
+function editBus(s: Signal, tick: number) {
+    if (s.type !== 'bus')
+        return;
+    promptEdit('Bus data label', valueAt(s.transitions, tick), v => apply(updateSignal(p(), s.id, x => x.type === 'bus' ? { ...x, transitions: setSegment(x.transitions, tick, v) } : x)));
+}
+function zoom(next: number, x = scroll.clientWidth / 2) {
+    const old = scale;
+    scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, next));
+    const newScroll = zoomAround(old, scale, scroll.scrollLeft, x);
+    renderCanvas();
+    scroll.scrollLeft = newScroll;
+    renderCanvas();
+}
+function point(e: PointerEvent | MouseEvent) {
+    const r = svg.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top, tick: timeAt(e.clientX - r.left, scroll.scrollLeft, scale), row: Math.floor((e.clientY - r.top + scroll.scrollTop) / ROW) };
+}
+// Drag transaction: each preview is based on the original project snapshot.
+type Drag = {
+    kind: 'paint';
+    id: string;
+    start: number;
+    value: LogicValue;
+    original: Project;
+} | {
+    kind: 'edge';
+    id: string;
+    index: number;
+    original: Project;
+    offset: number;
+} | {
+    kind: 'bus';
+    id: string;
+    start: number;
+    original: Project;
+} | {
+    kind: 'range';
+    row: number;
+    start: number;
+} | {
+    kind: 'move';
+    original: Project;
+    source: WaveRange;
+    anchor: number;
+    last: number;
+} | {
+    kind: 'fill';
+    original: Project;
+    source: WaveRange;
+    clip: BlockClip;
+    last: number;
+} | {
+    kind: 'pan';
+    x: number;
+    y: number;
+    left: number;
+    top: number;
+};
+let drag: Drag | null = null, lastPointer: {
+    clientX: number;
+    clientY: number;
+} | null = null, raf = 0;
+function updateDrag(x: number, y: number) {
+    if (!drag)
+        return;
+    const r = svg.getBoundingClientRect();
+    if (drag.kind === 'pan') {
+        scroll.scrollLeft = drag.left + drag.x - x;
+        scroll.scrollTop = drag.top + drag.y - y;
+        return;
+    }
+    const tick = timeAt(Math.max(0, Math.min(scroll.clientWidth, x - r.left)), scroll.scrollLeft, scale);
+    pointerTick = snapTick(tick, snap);
+    if (drag.kind === 'range') {
+        const end = Math.min(p().duration, snapTick(tick, snap)), row = Math.max(0, Math.min(p().signals.length - 1, Math.floor((y - r.top + scroll.scrollTop) / ROW)));
+        range = makeRange(p(), drag.row, row, drag.start, end);
+        cursor = range?.start ?? end;
+    }
+    else if (drag.kind === 'move') {
+        const d = drag, start = Math.max(0, d.source.start + Math.round((tick - d.anchor) / snap) * snap);
+        if (start !== d.last) {
+            try {
+                const next = moveBlock(d.original, d.source, start);
+                d.last = start;
+                range = { ...d.source, start, end: start + d.source.end - d.source.start };
+                cursor = start;
+                history.preview(next);
+            }
+            catch { /* keep last valid preview */
+            }
+        }
+    }
+    else if (drag.kind === 'fill') {
+        const d = drag, span = d.clip.duration, count = Math.max(0, Math.min(10000, Math.floor((tick - d.source.end + span / 2) / span)));
+        if (count !== d.last) {
+            try {
+                const next = count ? pasteBlock(d.original, d.source.id, d.source.end, d.clip, count) : d.original;
+                d.last = count;
+                range = { ...d.source, end: d.source.end + count * span };
+                history.preview(next);
+            }
+            catch { /* keep last valid preview */
+            }
+        }
+    }
+    else if (drag.kind === 'bus') {
+        const d = drag, end = snapTick(tick, snap), a = Math.min(d.start, end), b = end === d.start ? d.start + snap : Math.max(d.start, end);
+        range = { id: d.id, start: a, end: b };
+        history.preview(expand(p(), b));
+    }
+    else if (drag.kind === 'paint') {
+        const d = drag;
+        const end = snapTick(tick, snap), a = Math.min(d.start, end), b = Math.max(d.start, end) + snap;
+        const next = updateSignal(d.original, d.id, s => s.type === 'digital' ? { ...s, transitions: setRange(s.transitions, a, b, d.value) } : s);
+        history.preview(expand({ ...next, duration: Math.max(next.duration, p().duration) }, b));
+    }
+    else {
+        const d = drag;
+        let target = 0;
+        const next = updateSignal(d.original, d.id, s => {
+            if (s.type === 'clock')
+                return s;
+            target = edgeTarget(s.transitions, d.index, tick + d.offset, snap);
+            return s.type === 'digital' ? { ...s, transitions: moveTransition(s.transitions, d.index, target) } : { ...s, transitions: moveTransition(s.transitions, d.index, target) };
+        });
+        cursor = target;
+        history.preview(expand({ ...next, duration: Math.max(next.duration, p().duration) }, target));
+    }
+    renderCanvas();
+}
+function autoscroll() {
+    if (!drag || drag.kind === 'pan' || !lastPointer)
+        return;
+    const r = scroll.getBoundingClientRect(), dx = lastPointer.clientX > r.right - 25 ? 14 : lastPointer.clientX < r.left + 25 ? -14 : 0;
+    const dy = drag.kind === 'range' ? (lastPointer.clientY > r.bottom - 25 ? 14 : lastPointer.clientY < r.top + 25 ? -14 : 0) : 0;
+    if (dx || dy) {
+        const before = scroll.scrollLeft;
+        scroll.scrollLeft += dx;
+        scroll.scrollTop += dy;
+        if (dx > 0 && before === scroll.scrollLeft && drag.kind !== 'range') {
+            history.preview(expand(p(), p().duration));
+            renderCanvas();
+            scroll.scrollLeft += dx;
+        }
+        updateDrag(lastPointer.clientX, lastPointer.clientY);
+    }
+    raf = requestAnimationFrame(autoscroll);
+}
+function selectionHit(pos: {
+    tick: number;
+    row: number;
+    x: number;
+    y: number;
+}, alt = false): 'fill' | 'move' | null {
+    if (mode !== 'select' || !range)
+        return null;
+    const rows = p().signals.map((s, i) => rangeIds(range!).includes(s.id) ? i : -1).filter(i => i >= 0);
+    const bottom = (Math.max(...rows) + 1) * ROW - scroll.scrollTop - 5;
+    if (Math.abs((pos.tick - range.end) * scale) <= 8 && Math.abs(pos.y - bottom) <= 8)
+        return 'fill';
+    const top = Math.min(...rows) * ROW - scroll.scrollTop + 5;
+    if ((range.end - range.start) * scale >= 24 && Math.abs((pos.tick - (range.start + range.end) / 2) * scale) <= 10 && Math.abs(pos.y - top) <= 6)
+        return 'move';
+    if (alt && rows.includes(pos.row) && pos.tick >= range.start && pos.tick < range.end)
+        return 'move';
+    return null;
+}
+svg.addEventListener('pointerdown', e => {
+    if (e.button === 2 || drag)
+        return;
+    menu.hidden = true;
+    const pos = point(e);
+    if (e.button === 1 || space || mode === 'pan') {
+        drag = { kind: 'pan', x: e.clientX, y: e.clientY, left: scroll.scrollLeft, top: scroll.scrollTop };
+    }
+    else if (e.button === 0) {
+        const s = p().signals[pos.row];
+        if (!s)
+            return;
+        const hit = e.shiftKey ? null : selectionHit(pos, e.altKey);
+        if (hit === 'fill' && range) {
+            const clip = captureBlock(p(), range);
+            if (clip) {
+                history.begin();
+                drag = { kind: 'fill', original: p(), source: range, clip, last: 0 };
+            }
+        }
+        else if (hit === 'move' && range) {
+            history.begin();
+            drag = { kind: 'move', original: p(), source: range, anchor: pos.tick, last: range.start };
+        }
+        else {
+            choose(s.id);
+            if (mode === 'select') {
+                range = null;
+                cursor = Math.min(p().duration, snapTick(pos.tick, snap));
+                drag = { kind: 'range', row: pos.row, start: cursor };
+                renderCanvas();
+            }
+            else if (mode === 'edge') {
+                range = null;
+                cursor = Math.min(p().duration, snapTick(pos.tick, snap));
+                if (s.type !== 'clock') {
+                    const edge = nearestEdge(s.transitions, pos.tick, scale);
+                    if (edge !== null) {
+                        history.begin();
+                        drag = { kind: 'edge', id: s.id, index: edge, original: p(), offset: s.transitions[edge]!.time - pos.tick };
+                        cursor = s.transitions[edge]!.time;
+                    }
+                }
+                renderCanvas();
+            }
+            else if (s.type === 'bus') {
+                const start = snapTick(pos.tick, snap);
+                history.begin();
+                drag = { kind: 'bus', id: s.id, start, original: p() };
+                range = { id: s.id, start, end: start + snap };
+                history.preview(expand(p(), start + snap));
+                renderCanvas();
+            }
+            else if (s.type === 'digital') {
+                const start = snapTick(pos.tick, snap);
+                const val = get<HTMLSelectElement>('level').value;
+                const value = (val === 'toggle' ? (valueAt(s.transitions, start) === '1' ? '0' : '1') : val) as LogicValue;
+                history.begin();
+                drag = { kind: 'paint', id: s.id, start, value, original: p() };
+                updateDrag(e.clientX, e.clientY);
+            }
+        }
+    }
+    if (drag) {
+        e.preventDefault();
+        if (document.activeElement instanceof HTMLElement)
+            document.activeElement.blur();
+        svg.setPointerCapture(e.pointerId);
+        lastPointer = { clientX: e.clientX, clientY: e.clientY };
+        raf = requestAnimationFrame(autoscroll);
+    }
+});
+svg.addEventListener('pointermove', e => {
+    const pos = point(e);
+    pointerTick = snapTick(pos.tick, snap);
+    get('time-status').textContent = String(pointerTick / TICKS) + ' cycles';
+    const hit = e.shiftKey ? null : selectionHit(pos, e.altKey);
+    svg.classList.toggle('fill-hover', hit === 'fill');
+    svg.classList.toggle('move-hover', hit === 'move');
+    const s = p().signals[pos.row];
+    svg.classList.toggle('edge-hover', mode === 'edge' && !!s && s.type !== 'clock' && nearestEdge(s.transitions, pos.tick, scale) !== null);
+    if (drag) {
+        lastPointer = { clientX: e.clientX, clientY: e.clientY };
+        updateDrag(e.clientX, e.clientY);
+    }
+    else
+        renderCanvas();
+});
+function finish(cancel = false) {
+    if (!drag)
+        return;
+    cancelAnimationFrame(raf);
+    const current = drag, kind = current.kind;
+    drag = null;
+    lastPointer = null;
+    if (kind === 'bus') {
+        const r = range;
+        const discard = () => {
+            history.cancel();
+            range = null;
+            refresh();
+        };
+        if (cancel || !r) {
+            discard();
+            return;
+        }
+        renderCanvas();
+        promptEdit('Bus label · ' + r.start / TICKS + '–' + r.end / TICKS + ' cycles', lastBusLabel, v => {
+            lastBusLabel = v;
+            range = null;
+            const next = expand(updateSignal(current.original, r.id, s => s.type === 'bus' ? { ...s, transitions: setRange(s.transitions, r.start, r.end, v) } : s), r.end);
+            history.preview(next);
+            history.commit();
+            autosave(p());
+            refresh();
+        }, discard);
+        return;
+    }
+    if (kind === 'range') {
+        if (cancel) {
+            range = null;
+            cursor = null;
+        }
+        else if (range) {
+            selected = range.id;
+            renderList();
+            renderProps();
+        }
+        renderCanvas();
+        return;
+    }
+    if (kind === 'move' || kind === 'fill') {
+        if (cancel) {
+            history.cancel();
+            range = current.source;
+        }
+        else {
+            if (kind === 'fill') {
+                history.preview(current.last ? pasteBlock(current.original, current.source.id, current.source.end, current.clip, current.last) : current.original);
+                if (current.last > 0) {
+                    const end = current.source.end + current.clip.duration * current.last;
+                    range = { ...current.source, start: end - current.clip.duration, end };
+                }
+            }
+            else
+                history.preview(moveBlock(current.original, current.source, current.last));
+            history.commit();
+        }
+        cursor = range?.start ?? null;
+        autosave(p());
+        refresh();
+        return;
+    }
+    if (kind !== 'pan') {
+        if (cancel)
+            history.cancel();
+        else
+            history.commit();
+        autosave(p());
+        refresh();
+    }
+}
+svg.addEventListener('pointerup', () => finish());
+svg.addEventListener('pointercancel', () => finish(true));
+svg.addEventListener('lostpointercapture', () => finish());
+svg.addEventListener('pointerleave', () => {
+    if (!drag) {
+        pointerTick = null;
+        renderCanvas();
+    }
+});
+svg.addEventListener('dblclick', e => {
+    const pos = point(e), s = p().signals[pos.row];
+    if (s && mode === 'select')
+        editBus(s, pos.tick);
+});
+// Commands shared by toolbar, context menu and keyboard shortcuts.
+function copySelection() {
+    const s = signal();
+    if (!s)
+        return;
+    if (range) {
+        const clip = captureBlock(p(), range);
+        if (clip) {
+            rangeClip = clip;
+            clipboard = null;
+            toast('Selected intervals copied');
+            return;
+        }
+    }
+    clipboard = structuredClone(s);
+    rangeClip = null;
+    toast('Signal copied');
+}
+function pasteSelection() {
+    if (rangeClip) {
+        const s = signal();
+        if (!s || cursor === null) {
+            toast('Select a destination waveform');
+            return;
+        }
+        const targets = blockTargets(p(), s.id, rangeClip);
+        if (!targets) {
+            toast('Destination rows must match the copied signal types');
+            return;
+        }
+        const start = cursor;
+        try {
+            const next = pasteBlock(p(), s.id, start, rangeClip);
+            range = { id: s.id, ids: targets, start, end: start + rangeClip.duration };
+            apply(next);
+        }
+        catch (error) {
+            toast(String(error));
+        }
+    }
+    else if (clipboard)
+        duplicate(clipboard);
+}
+function repeatSelection(copies?: number) {
+    const r = range;
+    if (!r)
+        return;
+    const source = captureBlock(p(), r);
+    if (!source)
+        return;
+    const repeat = (count: number) => {
+        try {
+            const next = pasteBlock(p(), r.id, r.end, source, count);
+            const end = r.end + source.duration * count;
+            range = { ...r, start: end - source.duration, end };
+            cursor = range.start;
+            apply(next);
+            scroll.scrollLeft = Math.max(scroll.scrollLeft, end * scale - scroll.clientWidth + 40);
+            renderCanvas();
+            toast('Repeated ' + count + ' times');
+        }
+        catch (error) {
+            toast(error instanceof Error ? error.message : 'Unable to repeat interval');
+        }
+    };
+    if (copies !== undefined) {
+        repeat(copies);
+        return;
+    }
+    const dialog = get<HTMLDialogElement>('repeat-dialog'), input = get<HTMLInputElement>('repeat-count');
+    get('repeat-info').textContent = 'Append copies of the ' + source.duration / TICKS + '-cycle interval across ' + source.rows.length + ' signal(s). Destination data will be replaced.';
+    input.value = '4';
+    dialog.returnValue = '';
+    dialog.onclose = () => {
+        if (dialog.returnValue === 'ok')
+            repeat(Number(input.value));
+    };
+    dialog.showModal();
+    input.select();
+}
+function deleteSelection() {
+    if (range) {
+        apply(eraseBlock(p(), range));
+        range = null;
+        renderCanvas();
+    }
+    else if (selected)
+        remove(selected);
+}
+function nudge(delta: number) {
+    if (!range)
+        return;
+    const old = range, start = Math.max(0, old.start + delta);
+    if (start === old.start)
+        return;
+    try {
+        const next = moveBlock(p(), old, start);
+        range = { ...old, start, end: start + old.end - old.start };
+        cursor = start;
+        apply(next);
+    }
+    catch (error) {
+        toast(String(error));
+    }
+}
+function timeDialog(operation: 'insert' | 'delete' = 'insert', at = range?.start ?? cursor ?? pointerTick ?? 0) {
+    const dialog = get<HTMLDialogElement>('time-dialog'), start = get<HTMLInputElement>('time-start'), len = get<HTMLInputElement>('time-length'), op = get<HTMLSelectElement>('time-operation');
+    start.value = String(Math.min(p().duration, snapTick(at, snap)) / TICKS);
+    len.value = String(range ? (range.end - range.start) / TICKS : 1);
+    op.value = operation;
+    dialog.returnValue = '';
+    dialog.onclose = () => {
+        if (dialog.returnValue !== 'ok')
+            return;
+        try {
+            const a = Number(start.value) * TICKS, n = Number(len.value) * TICKS;
+            const next = editTime(p(), a, n, op.value as 'insert' | 'delete');
+            range = null;
+            cursor = a;
+            apply(next);
+        }
+        catch (error) {
+            toast(error instanceof Error ? error.message : 'Invalid time range');
+        }
+    };
+    dialog.showModal();
+    len.select();
+}
+function importPorts() {
+    const dialog = get<HTMLDialogElement>('ports-dialog'), input = get<HTMLTextAreaElement>('ports-text');
+    input.value = '';
+    dialog.returnValue = '';
+    dialog.onclose = () => {
+        if (dialog.returnValue !== 'ok')
+            return;
+        const signals = makePorts(input.value, p().signals);
+        if (!signals.length) {
+            toast('No new supported ports found');
+            return;
+        }
+        selected = signals[0]!.id;
+        range = null;
+        cursor = null;
+        apply({ ...p(), signals: [...p().signals, ...signals] });
+        toast('Added ' + signals.length + ' signals');
+    };
+    dialog.showModal();
+    input.focus();
+}
+axis.addEventListener('pointermove', e => {
+    pointerTick = Math.min(p().duration, snapTick(timeAt(e.clientX - axis.getBoundingClientRect().left, scroll.scrollLeft, scale), snap));
+    get('time-status').textContent = String(pointerTick / TICKS) + ' cycles';
+    renderCanvas();
+});
+axis.addEventListener('click', e => {
+    cursor = Math.min(p().duration, snapTick(timeAt(e.clientX - axis.getBoundingClientRect().left, scroll.scrollLeft, scale), snap));
+    range = null;
+    renderCanvas();
+});
+axis.addEventListener('pointerleave', () => {
+    pointerTick = null;
+    renderCanvas();
+});
+axis.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    const tick = Math.min(p().duration, snapTick(timeAt(e.clientX - axis.getBoundingClientRect().left, scroll.scrollLeft, scale), snap));
+    showMenu(e.clientX, e.clientY, [['Insert time…', () => timeDialog('insert', tick)], ['Delete time…', () => timeDialog('delete', tick)]]);
+});
+svg.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    const pos = point(e), s = p().signals[pos.row];
+    if (!s)
+        return;
+    if (!range || !rangeIds(range).includes(s.id) || pos.tick < range.start || pos.tick >= range.end)
+        choose(s.id);
+    const actions: [
+        string,
+        () => void
+    ][] = [];
+    const tick = Math.min(p().duration, snapTick(pos.tick, snap));
+    if (range && rangeIds(range).includes(s.id) && pos.tick >= range.start && pos.tick < range.end) {
+        actions.push(['Copy interval', copySelection], ['Repeat interval…', () => repeatSelection()], ['Clear interval', deleteSelection]);
+    }
+    else {
+        range = null;
+        cursor = tick;
+        renderCanvas();
+    }
+    if (rangeClip && blockTargets(p(), s.id, rangeClip))
+        actions.push(['Paste interval here', () => {
+                modeSet('select');
+                choose(s.id);
+                cursor = tick;
+                pasteSelection();
+            }]);
+    if (s.type !== 'clock') {
+        const edge = nearestEdge(s.transitions, pos.tick, scale);
+        if (edge !== null)
+            actions.push(['Delete boundary', () => apply(updateSignal(p(), s.id, x => x.type === 'clock' ? x : x.type === 'digital' ? { ...x, transitions: deleteTransition(x.transitions, edge) } : { ...x, transitions: deleteTransition(x.transitions, edge) }))]);
+        if (s.type === 'bus')
+            actions.push(['Paint one cell…', () => promptEdit('Bus label', lastBusLabel, v => {
+                    lastBusLabel = v;
+                    const start = snapTick(pos.tick, snap);
+                    apply(expand(updateSignal(p(), s.id, x => x.type === 'bus' ? { ...x, transitions: setRange(x.transitions, start, start + snap, v) } : x), start + snap));
+                })], ['Edit label', () => editBus(s, pos.tick)], ['Insert boundary…', () => promptEdit('New bus segment', 'DATA', v => apply(expand(updateSignal(p(), s.id, x => x.type === 'bus' ? { ...x, transitions: insertTransition(x.transitions, tick, v) } : x), tick)))]);
+        else {
+            const value = valueAt(s.transitions, tick) === '1' ? '0' : '1';
+            actions.push(['Insert transition (' + value + ')', () => apply(expand(updateSignal(p(), s.id, x => x.type === 'digital' ? { ...x, transitions: insertTransition(x.transitions, tick, value) } : x), tick))]);
+            for (const val of ['0', '1', 'X', 'Z'] as LogicValue[])
+                actions.push(['Paint ' + val, () => {
+                        const start = snapTick(pos.tick, snap);
+                        apply(expand(updateSignal(p(), s.id, x => x.type === 'digital' ? { ...x, transitions: setRange(x.transitions, start, start + snap, val) } : x), start + snap));
+                    }]);
+        }
+    }
+    actions.push(['Copy signal', () => {
+            clipboard = structuredClone(s);
+            rangeClip = null;
+            toast('Signal copied');
+        }], ['Duplicate signal', () => duplicate(s)], ['Delete signal', () => remove(s.id)]);
+    showMenu(e.clientX, e.clientY, actions);
+});
+scroll.addEventListener('scroll', renderCanvas);
+scroll.addEventListener('wheel', e => {
+    if (e.ctrlKey) {
+        e.preventDefault();
+        zoom(scale * Math.exp(-e.deltaY * .002), e.clientX - scroll.getBoundingClientRect().left);
+    }
+}, { passive: false });
+inner.addEventListener('click', e => {
+    const el = e.target as HTMLElement, del = el.closest<HTMLElement>('[data-delete]');
+    if (del) {
+        remove(del.dataset.delete!);
+        return;
+    }
+    const row = el.closest<HTMLElement>('[data-id]');
+    if (row)
+        choose(row.dataset.id!);
+});
+inner.addEventListener('dblclick', e => {
+    const row = (e.target as HTMLElement).closest<HTMLElement>('[data-id]');
+    if (row) {
+        choose(row.dataset.id!);
+        get<HTMLInputElement>('name-edit')?.focus();
+        get<HTMLInputElement>('name-edit')?.select();
+    }
+});
+inner.addEventListener('dragstart', e => {
+    dragId = (e.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id ?? null;
+    if (dragId)
+        e.dataTransfer?.setData('text/plain', dragId);
+});
+inner.addEventListener('dragover', e => e.preventDefault());
+inner.addEventListener('drop', e => {
+    e.preventDefault();
+    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id;
+    if (!dragId || !target || dragId === target)
+        return;
+    const list = [...p().signals], i = list.findIndex(s => s.id === dragId), j = list.findIndex(s => s.id === target);
+    if (i < 0 || j < 0)
+        return;
+    const moved = list.splice(i, 1)[0]!;
+    list.splice(j, 0, moved);
+    apply({ ...p(), signals: list });
+    dragId = null;
+});
+// Bind static controls after the markup has been installed.
+const click = (id: string, fn: () => void) => get(id).onclick = fn;
+click('add', () => addMenu(get('add')));
+click('repeat', () => repeatSelection());
+click('time-edit', () => timeDialog());
+for (const m of ['draw', 'select', 'edge', 'pan'] as Mode[])
+    click(m, () => modeSet(m));
+get<HTMLSelectElement>('snap').onchange = e => {
+    snap = Number((e.target as HTMLSelectElement).value);
+    if (pointerTick !== null)
+        pointerTick = snapTick(pointerTick, snap);
+    renderCanvas();
+};
+title.onchange = () => apply({ ...p(), title: title.value.trim() || 'Untitled' });
+click('undo', () => {
+    history.undo();
+    autosave(p());
+    refresh();
+});
+click('redo', () => {
+    history.redo();
+    autosave(p());
+    refresh();
+});
+function replace(next: Project) {
+    history = new History(next);
+    selected = null;
+    range = null;
+    cursor = null;
+    scroll.scrollLeft = 0;
+    scroll.scrollTop = 0;
+    scale = DEFAULT_SCALE;
+    autosave(p());
+    refresh();
+}
+click('new', () => {
+    if (confirm('Create a new project? Save the current one first if needed.'))
+        replace(blank());
+});
+click('sample', () => {
+    if (confirm('Load the register slice example? This replaces the current project.'))
+        replace(sample());
+});
+click('save', () => {
+    save(p());
+    toast('Project saved');
+});
+click('open', () => get<HTMLInputElement>('file').click());
+get<HTMLInputElement>('file').onchange = async (e) => {
+    const input = e.target as HTMLInputElement;
+    const f = input.files?.[0];
+    if (f)
+        try {
+            replace(parseProject(await f.text()));
+            toast('Project opened');
+        }
+        catch (error) {
+            toast(error instanceof Error ? error.message : 'Unable to open project');
+        }
+    input.value = '';
+};
+click('export', () => openExportDialog(p(), range, toast));
+click('zoom-in', () => zoom(scale * 1.25));
+click('zoom-out', () => zoom(scale / 1.25));
+click('zoom-reset', () => zoom(DEFAULT_SCALE));
+click('fit', () => {
+    zoom(scroll.clientWidth / p().duration, 0);
+    scroll.scrollLeft = 0;
+    renderCanvas();
+});
+function properties() {
+    get('workspace').classList.toggle('no-properties');
+    requestAnimationFrame(renderCanvas);
+}
+click('properties-toggle', properties);
+click('close-properties', properties);
+click('theme', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    try {
+        localStorage.setItem('timingsketch.theme', next);
+    }
+    catch {
+    }
+});
+try {
+    document.documentElement.dataset.theme = localStorage.getItem('timingsketch.theme') ?? 'light';
+}
+catch {
+}
+document.addEventListener('pointerdown', e => {
+    if (!menu.contains(e.target as Node) && !(e.target as HTMLElement).closest('#add,#empty-add'))
+        menu.hidden = true;
+});
+document.addEventListener('keydown', e => {
+    if ((e.target as HTMLElement).matches('input,select,textarea') || (get<HTMLDialogElement>('edit-dialog').open || get<HTMLDialogElement>('repeat-dialog').open || get<HTMLDialogElement>('time-dialog').open || get<HTMLDialogElement>('ports-dialog').open || get<HTMLDialogElement>('export-dialog').open))
+        return;
+    if (drag && e.key !== 'Escape')
+        return;
+    if (e.code === 'Space') {
+        space = true;
+        e.preventDefault();
+    }
+    const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
+    if (mod && key === 'z') {
+        e.preventDefault();
+        get(e.shiftKey ? 'redo' : 'undo').click();
+    }
+    else if (mod && key === 'y') {
+        e.preventDefault();
+        get('redo').click();
+    }
+    else if (mod && key === 's') {
+        e.preventDefault();
+        save(p());
+    }
+    else if (mod && key === 'c' && signal()) {
+        e.preventDefault();
+        copySelection();
+    }
+    else if (mod && key === 'v' && (clipboard || rangeClip)) {
+        e.preventDefault();
+        pasteSelection();
+    }
+    else if (mod && key === 'd' && range) {
+        e.preventDefault();
+        repeatSelection(1);
+    }
+    else if (!mod && key === 'r' && range) {
+        e.preventDefault();
+        repeatSelection();
+    }
+    else if (!mod && range && ['arrowleft', 'arrowright'].includes(key)) {
+        e.preventDefault();
+        nudge((key === 'arrowleft' ? -1 : 1) * (e.shiftKey ? TICKS : snap));
+    }
+    else if (!mod && range && ['0', '1', 'x', 'z', 'i'].includes(key)) {
+        e.preventDefault();
+        apply(setBlockLevel(p(), range, key === 'i' ? 'invert' : key.toUpperCase() as LogicValue));
+    }
+    else if (!mod && key === 'f') {
+        e.preventDefault();
+        get('fit').click();
+    }
+    else if (!mod && key === 'tab' && selected && document.activeElement === document.body) {
+        e.preventDefault();
+        const i = p().signals.findIndex(s => s.id === selected);
+        choose(p().signals[(i + (e.shiftKey ? -1 : 1) + p().signals.length) % p().signals.length]?.id ?? null);
+    }
+    else if (key === 'delete' && selected) {
+        e.preventDefault();
+        deleteSelection();
+    }
+    else if (!mod && key === 'v')
+        modeSet('select');
+    else if (!mod && key === 'd')
+        modeSet('draw');
+    else if (!mod && key === 'e')
+        modeSet('edge');
+    else if (key === 'escape') {
+        menu.hidden = true;
+        finish(true);
+        range = null;
+        cursor = null;
+        renderCanvas();
+    }
+});
+document.addEventListener('keyup', e => {
+    if (e.code === 'Space')
+        space = false;
+});
+window.addEventListener('blur', () => {
+    space = false;
+    finish(true);
+});
+new ResizeObserver(renderCanvas).observe(scroll);
+modeSet('draw');
+selected = p().signals.find(s => s.type === 'digital')?.id ?? null;
+refresh();
