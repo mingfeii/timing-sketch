@@ -8,7 +8,7 @@ import { createMarkerGesture, editMarkerGesture, previewMarker, type MarkerGestu
 import { rangeIds, makeRange, captureBlock, blockTargets, pasteBlock, eraseBlock, moveBlock, setBlockLevel, editTime, type WaveRange, type BlockClip } from './editor/range.js';
 import { makePorts } from './core/ports.js';
 import { ROW, DEFAULT_SCALE, DEFAULT_SNAP, MIN_SCALE, MAX_SCALE, timeAt, snapTick, zoomAround, nearestEdge, edgeTarget } from './interaction/coordinates.js';
-import { grid, renderViewport, renderEditOverlay, esc } from './renderer/waveform.js';
+import { grid, wave, renderEditOverlay, esc } from './renderer/waveform.js';
 import { autosave, restore, save, parseProject } from './persistence/project.js';
 import { openExportDialog } from './components/export-dialog.js';
 import { layout } from './components/layout.js';
@@ -17,6 +17,10 @@ const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getEle
 get('app').innerHTML = layout();
 const svg = document.getElementById('wave-svg') as unknown as SVGSVGElement, axis = document.getElementById('axis-svg') as unknown as SVGSVGElement;
 const scroll = get('scroll'), spacer = get('canvas-spacer'), inner = get('signal-inner'), props = get('properties'), menu = get('menu'), title = get<HTMLInputElement>('title');
+const toastEl = get('toast'), modeStatusEl = get('mode-status'), timeStatusEl = get('time-status');
+const emptyEl = get('empty'), zoomResetEl = get('zoom-reset'), countStatusEl = get('count-status'), selectionStatusEl = get('selection-status');
+const repeatBtn = get<HTMLButtonElement>('repeat'), busFillBtn = get<HTMLButtonElement>('bus-fill');
+const undoBtn = get<HTMLButtonElement>('undo'), redoBtn = get<HTMLButtonElement>('redo'), levelSelect = get<HTMLSelectElement>('level');
 // Ephemeral editor state. Only History.current is serialized.
 type Mode = 'select' | 'edge' | 'draw' | 'pan' | 'mark';
 let mode: Mode = 'draw';
@@ -35,37 +39,59 @@ let history = new History(restore() ?? sample());
 let toastTimer = 0, lastBusLabel = 'DATA', lastBusUnit = 0;
 const p = () => history.current, signal = () => p().signals.find(s => s.id === selected);
 function toast(message: string) {
-    get('toast').textContent = message;
-    get('toast').classList.remove('hidden');
+    toastEl.textContent = message;
+    toastEl.classList.remove('hidden');
     clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => get('toast').classList.add('hidden'), 2400);
+    toastTimer = window.setTimeout(() => toastEl.classList.add('hidden'), 2400);
 }
 function modeSet(m: Mode) {
     mode = m;
     for (const name of ['select', 'edge', 'draw', 'pan', 'mark'])
         get(name).classList.toggle('active', name === mode);
     svg.setAttribute('class', 'wave-svg ' + m);
-    get('mode-status').textContent = m === 'draw' ? 'Draw · drag to paint' : m === 'select' ? 'Select · drag to select; Alt+drag to move' : m === 'edge' ? 'Edge · drag transitions' : 'Pan · drag canvas';
+    modeStatusEl.textContent = m === 'draw' ? 'Draw · drag to paint' : m === 'select' ? 'Select · drag to select; Alt+drag to move' : m === 'edge' ? 'Edge · drag transitions' : 'Pan · drag canvas';
     if (m !== 'select') {
         range = null;
         cursor = null;
     }
-    if (m === 'mark') get('mode-status').textContent = 'Mark: ' + markerTool + ' — click or drag to place';
+    if (m === 'mark') modeStatusEl.textContent = 'Mark: ' + markerTool + ' — click or drag to place';
     renderCanvas();
+    renderStatus();
 }
-// Stable SVG layers: mouse guide and selection do not rebuild wave geometry.
-svg.innerHTML = '<g data-layer="waves"></g><g data-layer="markers"></g><g data-layer="selection"></g><g data-layer="placement"></g><path class="pointer-line" visibility="hidden"/>';
+// Stable SVG layers: mouse guide, selection highlight and per-row wave groups avoid full rebuilds.
+const SVG_NS = 'http://www.w3.org/2000/svg';
+svg.innerHTML = '<g data-layer="grid"></g><rect class="selected-wave" x="0" y="0" width="0" height="' + ROW + '" visibility="hidden"/><path class="row-divider" d=""/><g data-layer="waves"></g><g data-layer="markers"></g><g data-layer="selection"></g><g data-layer="placement"></g><path class="pointer-line" visibility="hidden"/>';
+const gridLayer = svg.querySelector<SVGGElement>('[data-layer="grid"]')!;
+const selectedWaveRect = svg.querySelector<SVGRectElement>('.selected-wave')!;
+const rowDividerPath = svg.querySelector<SVGPathElement>('.row-divider')!;
 const waveLayer = svg.querySelector<SVGGElement>('[data-layer="waves"]')!;
 const markerLayer = svg.querySelector<SVGGElement>('[data-layer="markers"]')!;
 const selectionLayer = svg.querySelector<SVGGElement>('[data-layer="selection"]')!;
 const placementLayer = svg.querySelector<SVGGElement>('[data-layer="placement"]')!;
 const guide = svg.querySelector<SVGPathElement>('.pointer-line')!;
-let geometryKey = '', axisKey = '', overlayKey = '', markerKey = '';
-let drawnSignals: Project['signals'] | null = null, drawnMarkers: Project['markers'] | null = null;
+type WaveRowEntry = { g: SVGGElement; signal: Signal; xKey: string; y: number };
+const waveRows = new Map<string, WaveRowEntry>();
+let gridKey = '', axisKey = '', dividerKey = '', overlayKey = '', markerKey = '';
+let spacerW = 0, spacerH = 0, lastTop = -1, canvasRaf = 0;
+let svgRect: DOMRect | null = null;
+let drawnMarkers: Project['markers'] | null = null;
 let drawnSelectionSignals: Project['signals'] | null = null;
 let drawnRange: WaveRange | null = null;
+const getSvgRect = () => svgRect ?? (svgRect = svg.getBoundingClientRect());
 function setAttr(el: Element, name: string, value: string) {
     if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+}
+function syncSpacer(w: number, h: number) {
+    const nextW = Math.max(w, Math.ceil(p().duration * scale));
+    const nextH = Math.max(h, (p().signals.length + p().markers.length) * ROW);
+    if (nextW !== spacerW) {
+        spacerW = nextW;
+        spacer.style.width = nextW + 'px';
+    }
+    if (nextH !== spacerH) {
+        spacerH = nextH;
+        spacer.style.height = nextH + 'px';
+    }
 }
 function renderGuide() {
     const x = pointerTick === null ? -1 : pointerTick * scale - scroll.scrollLeft;
@@ -73,56 +99,133 @@ function renderGuide() {
     setAttr(guide, 'visibility', visible ? 'visible' : 'hidden');
     if (visible) setAttr(guide, 'd', 'M ' + x + ' 0 V ' + scroll.clientHeight);
 }
+function renderStatus() {
+    const proj = p();
+    emptyEl.classList.toggle('hidden', proj.signals.length + proj.markers.length !== 0 || mode === 'mark');
+    zoomResetEl.textContent = Math.round(scale / DEFAULT_SCALE * 100) + '%';
+    countStatusEl.textContent = proj.signals.length + ' signals · ' + Number((proj.duration / TICKS).toFixed(2)) + ' cycles';
+    repeatBtn.disabled = mode !== 'select' || !range;
+    busFillBtn.disabled = mode !== 'select' || !selectedBusIds().length;
+    const marker = selectedMarker ? proj.markers.find(m => m.id === selectedMarker) : undefined;
+    selectionStatusEl.textContent = (marker ? markerTypeLabel(marker) : signal()?.name ?? '—') + (range ? ' · ' + rangeIds(range).length + ' row(s) · ' + range.start / TICKS + '–' + range.end / TICKS + ' cycles' : '');
+}
+function scheduleRenderCanvas() {
+    if (!canvasRaf) {
+        canvasRaf = requestAnimationFrame(() => {
+            canvasRaf = 0;
+            renderCanvas();
+        });
+    }
+}
 // Viewport rendering: scrolling never mutates the project.
 function renderCanvas() {
-    spacer.style.width = Math.max(scroll.clientWidth, Math.ceil(p().duration * scale)) + 'px';
-    spacer.style.height = Math.max(scroll.clientHeight, (p().signals.length + p().markers.length) * ROW) + 'px';
-    const w = scroll.clientWidth, h = scroll.clientHeight, from = scroll.scrollLeft / scale, to = Math.min(p().duration, from + w / scale);
-    const top = scroll.scrollTop, view = [w, h, from, to, scale, top].join(':');
+    const proj = p();
+    const w = scroll.clientWidth, h = scroll.clientHeight, scrollLeft = scroll.scrollLeft, top = scroll.scrollTop;
+    syncSpacer(w, h);
+    const from = scrollLeft / scale, to = Math.min(proj.duration, from + w / scale);
+    const view = [w, h, from, to, scale, top].join(':');
     setAttr(svg, 'width', String(w));
     setAttr(svg, 'height', String(h));
     setAttr(svg, 'viewBox', '0 0 ' + w + ' ' + h);
-    const nextGeometry = view + ':' + selected;
-    if (drawnSignals !== p().signals || geometryKey !== nextGeometry) {
-        waveLayer.innerHTML = renderViewport(p(), from, to, scale, top, h, selected);
-        geometryKey = nextGeometry;
-        drawnSignals = p().signals;
+    const nextGridKey = [from, to, scale, h].join(':');
+    const nextAxisKey = [w, from, to, scale].join(':');
+    if (gridKey !== nextGridKey || axisKey !== nextAxisKey) {
+        const g = grid(from, to, scale, h);
+        if (gridKey !== nextGridKey) {
+            gridLayer.innerHTML = g.paths;
+            gridKey = nextGridKey;
+        }
+        if (axisKey !== nextAxisKey) {
+            setAttr(axis, 'width', String(w));
+            setAttr(axis, 'viewBox', '0 0 ' + w + ' 37');
+            axis.innerHTML = g.labels;
+            axisKey = nextAxisKey;
+        }
     }
-    const nextMarkerKey = view + ':' + selectedMarker + ':' + p().signals.length;
-    if (drawnMarkers !== p().markers || markerKey !== nextMarkerKey) {
-        markerLayer.innerHTML = renderMarkers(p(), from, to, scale, top, h, selectedMarker);
+    const signals = proj.signals;
+    const first = Math.max(0, Math.floor(top / ROW)), last = Math.min(signals.length, Math.ceil((top + h) / ROW));
+    const width = Math.round((to - from) * scale * 100) / 100;
+    const nextDividerKey = [first, last, top, width].join(':');
+    if (dividerKey !== nextDividerKey) {
+        let dividers = '';
+        for (let i = first; i < last; i++)
+            dividers += 'M 0 ' + (i * ROW - top + ROW) + ' H ' + width + ' ';
+        setAttr(rowDividerPath, 'd', dividers);
+        dividerKey = nextDividerKey;
+    }
+    let selectedY = -1;
+    const xKey = from + ':' + to + ':' + scale;
+    const visibleIds = new Set<string>();
+    for (let i = first; i < last; i++) {
+        const s = signals[i]!, y = i * ROW - top;
+        visibleIds.add(s.id);
+        if (s.id === selected) selectedY = y;
+        let entry = waveRows.get(s.id);
+        if (!entry) {
+            const g = document.createElementNS(SVG_NS, 'g');
+            g.setAttribute('transform', 'translate(0,' + y + ')');
+            g.innerHTML = wave(s, 0, from, to, scale);
+            waveLayer.appendChild(g);
+            waveRows.set(s.id, { g, signal: s, xKey, y });
+        } else {
+            if (entry.signal !== s || entry.xKey !== xKey) {
+                entry.g.innerHTML = wave(s, 0, from, to, scale);
+                entry.signal = s;
+                entry.xKey = xKey;
+            }
+            if (entry.y !== y) {
+                entry.g.setAttribute('transform', 'translate(0,' + y + ')');
+                entry.y = y;
+            }
+        }
+    }
+    for (const [id, entry] of waveRows) {
+        if (!visibleIds.has(id)) {
+            entry.g.remove();
+            waveRows.delete(id);
+        }
+    }
+    if (selectedY >= 0) {
+        setAttr(selectedWaveRect, 'y', String(selectedY));
+        setAttr(selectedWaveRect, 'width', String(width));
+        setAttr(selectedWaveRect, 'visibility', 'visible');
+    } else {
+        setAttr(selectedWaveRect, 'visibility', 'hidden');
+    }
+    const nextMarkerKey = view + ':' + selectedMarker + ':' + signals.length;
+    if (drawnMarkers !== proj.markers || markerKey !== nextMarkerKey) {
+        markerLayer.innerHTML = renderMarkers(proj, from, to, scale, top, h, selectedMarker);
         markerKey = nextMarkerKey;
-        drawnMarkers = p().markers;
+        drawnMarkers = proj.markers;
     }
     const nextOverlay = view + ':' + mode + ':' + selected + ':' + cursor;
-    if (drawnSelectionSignals !== p().signals || overlayKey !== nextOverlay || drawnRange !== range) {
+    if (drawnSelectionSignals !== signals || overlayKey !== nextOverlay || drawnRange !== range) {
         selectionLayer.innerHTML = mode === 'select' || mode === 'edge' || (mode === 'draw' && range !== null)
-            ? renderEditOverlay(p(), from, to, scale, top, h, selected, range, cursor, mode !== 'draw', mode === 'edge') : '';
+            ? renderEditOverlay(proj, from, to, scale, top, h, selected, range, cursor, mode !== 'draw', mode === 'edge') : '';
         overlayKey = nextOverlay;
-        drawnSelectionSignals = p().signals;
+        drawnSelectionSignals = signals;
         drawnRange = range;
     }
     renderGuide();
-    const nextAxis = [w, from, to, scale].join(':');
-    if (axisKey !== nextAxis) {
-        setAttr(axis, 'width', String(w));
-        setAttr(axis, 'viewBox', '0 0 ' + w + ' 37');
-        axis.innerHTML = grid(from, to, scale, 37).labels;
-        axisKey = nextAxis;
+    if (top !== lastTop) {
+        lastTop = top;
+        inner.style.transform = 'translateY(' + (-top) + 'px)';
     }
-    inner.style.transform = 'translateY(' + (-top) + 'px)';
     let placement = '';
     if (drag?.kind === 'marker' && drag.gesture.action === 'create' && drag.latest.type === 'arrow') {
         const x1 = (drag.latest.start - from) * scale, x2 = (drag.latest.end - from) * scale;
-        placement = '<path class="marker-placement" d="M '+x1+' 0 V '+h+' M '+x2+' 0 V '+h+' M '+x1+' 12 H '+x2+'"/>';
+        placement = '<path class="marker-placement" d="M ' + x1 + ' 0 V ' + h + ' M ' + x2 + ' 0 V ' + h + ' M ' + x1 + ' 12 H ' + x2 + '"/>';
     }
     if (placementLayer.innerHTML !== placement) placementLayer.innerHTML = placement;
-    get('empty').classList.toggle('hidden', p().signals.length + p().markers.length !== 0 || mode === 'mark');
-    get('zoom-reset').textContent = Math.round(scale / DEFAULT_SCALE * 100) + '%';
-    get('count-status').textContent = p().signals.length + ' signals · ' + Number((p().duration / TICKS).toFixed(2)) + ' cycles';
-    get<HTMLButtonElement>('repeat').disabled = mode !== 'select' || !range;
-    get<HTMLButtonElement>('bus-fill').disabled = mode !== 'select' || !selectedBusIds().length;
-    get('selection-status').textContent = (p().markers.find(m => m.id === selectedMarker) ? markerTypeLabel(p().markers.find(m => m.id === selectedMarker)!) : signal()?.name ?? '—') + (range ? ' · ' + rangeIds(range).length + ' row(s) · ' + range.start / TICKS + '–' + range.end / TICKS + ' cycles' : '');
+}
+function syncListSelection() {
+    for (const el of inner.children) {
+        const node = el as HTMLElement;
+        if (node.dataset.id !== undefined)
+            node.classList.toggle('selected', node.dataset.id === selected);
+        else if (node.dataset.markerRow !== undefined)
+            node.classList.toggle('selected', node.dataset.markerRow === selectedMarker);
+    }
 }
 function renderList() {
     inner.innerHTML = p().signals.map(s => '<div class="signal-row ' + (s.id === selected ? 'selected' : '') + '" draggable="true" data-id="' + esc(s.id) + '"><span class="grip">⠿</span><div class="signal-detail"><div class="signal-name">' + esc(s.name) + '</div><div class="signal-type">' + s.type + '</div></div><button data-delete="' + esc(s.id) + '" title="Delete signal">×</button></div>').join('');
@@ -168,8 +271,9 @@ function refresh() {
     renderList();
     renderProps();
     renderCanvas();
-    (get('undo') as HTMLButtonElement).disabled = !history.canUndo;
-    (get('redo') as HTMLButtonElement).disabled = !history.canRedo;
+    renderStatus();
+    undoBtn.disabled = !history.canUndo;
+    redoBtn.disabled = !history.canRedo;
 }
 function apply(next: Project) {
     history.apply(next);
@@ -183,13 +287,14 @@ function choose(id: string | null) {
     selected = id;
     range = null;
     cursor = null;
-    renderList();
+    syncListSelection();
     renderProps();
     renderCanvas();
+    renderStatus();
 }
 function chooseMarker(id: string) {
     selectedMarker = id; selected = null; range = null; cursor = null;
-    renderList(); renderProps(); renderCanvas();
+    syncListSelection(); renderProps(); renderCanvas(); renderStatus();
 }
 function deleteMarker(id: string) {
     if (selectedMarker === id) selectedMarker = null;
@@ -251,6 +356,22 @@ function addMenu(el: HTMLElement) {
     const r = el.getBoundingClientRect();
     showMenu(r.left, r.bottom + 4, [['Clock', () => add('clock')], ['Digital', () => add('digital')], ['Bus', () => add('bus')], ['Import RTL ports…', importPorts]]);
 }
+function bindModal(dialog: HTMLDialogElement, onDone: (ok: boolean) => void) {
+    let done = false;
+    const finishDialog = (ok: boolean) => {
+        if (done) return;
+        done = true;
+        onDone(ok);
+    };
+    const form = dialog.querySelector('form');
+    if (form) {
+        form.onsubmit = e => {
+            const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
+            finishDialog((submitter?.value ?? dialog.returnValue) === 'ok');
+        };
+    }
+    dialog.onclose = () => finishDialog(dialog.returnValue === 'ok');
+}
 function promptEdit(text: string, initial: string, callback: (v: string) => void, onCancel?: () => void) {
     const dialog = get<HTMLDialogElement>('edit-dialog'), input = get<HTMLInputElement>('edit-value');
     get('bus-fill-options').hidden = true;
@@ -258,12 +379,12 @@ function promptEdit(text: string, initial: string, callback: (v: string) => void
     get('edit-heading').textContent = text;
     input.value = initial;
     dialog.returnValue = '';
-    dialog.onclose = () => {
-        if (dialog.returnValue === 'ok' && input.value.trim())
+    bindModal(dialog, ok => {
+        if (ok && input.value.trim())
             callback(input.value.trim());
         else
             onCancel?.();
-    };
+    });
     dialog.showModal();
     input.select();
 }
@@ -323,12 +444,13 @@ function zoom(next: number, x = scroll.clientWidth / 2) {
     const old = scale;
     scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, next));
     const newScroll = zoomAround(old, scale, scroll.scrollLeft, x);
-    renderCanvas();
+    syncSpacer(scroll.clientWidth, scroll.clientHeight);
     scroll.scrollLeft = newScroll;
     renderCanvas();
+    renderStatus();
 }
 function point(e: PointerEvent | MouseEvent) {
-    const r = svg.getBoundingClientRect();
+    const r = getSvgRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top, tick: timeAt(e.clientX - r.left, scroll.scrollLeft, scale), row: Math.floor((e.clientY - r.top + scroll.scrollTop) / ROW) };
 }
 // Drag transaction: each preview is based on the original project snapshot.
@@ -385,7 +507,7 @@ let pointerPending = false, lastPaintTick: number | null = null;
 function updateDrag(x: number, y: number) {
     if (!drag)
         return;
-    const r = svg.getBoundingClientRect();
+    const r = getSvgRect();
     if (drag.kind === 'pan') {
         scroll.scrollLeft = drag.left + drag.x - x;
         scroll.scrollTop = drag.top + drag.y - y;
@@ -459,6 +581,7 @@ function updateDrag(x: number, y: number) {
         history.preview(expand({ ...next, duration: Math.max(next.duration, p().duration) }, target));
     }
     renderCanvas();
+    renderStatus();
 }
 function autoscroll() {
     if (!drag || !lastPointer) return;
@@ -493,14 +616,24 @@ function selectionHit(pos: {
 }, alt = false): 'fill' | 'move' | null {
     if (mode !== 'select' || !range)
         return null;
-    const rows = p().signals.map((s, i) => rangeIds(range!).includes(s.id) ? i : -1).filter(i => i >= 0);
-    const bottom = (Math.max(...rows) + 1) * ROW - scroll.scrollTop - 5;
+    const idSet = new Set(rangeIds(range));
+    const signals = p().signals;
+    let minRow = signals.length, maxRow = -1, hitRow = false;
+    for (let i = 0; i < signals.length; i++) {
+        if (!idSet.has(signals[i]!.id)) continue;
+        if (i < minRow) minRow = i;
+        if (i > maxRow) maxRow = i;
+        if (i === pos.row) hitRow = true;
+    }
+    if (maxRow < 0)
+        return null;
+    const bottom = (maxRow + 1) * ROW - scroll.scrollTop - 5;
     if (Math.abs((pos.tick - range.end) * scale) <= 8 && Math.abs(pos.y - bottom) <= 8)
         return 'fill';
-    const top = Math.min(...rows) * ROW - scroll.scrollTop + 5;
+    const top = minRow * ROW - scroll.scrollTop + 5;
     if ((range.end - range.start) * scale >= 24 && Math.abs((pos.tick - (range.start + range.end) / 2) * scale) <= 10 && Math.abs(pos.y - top) <= 6)
         return 'move';
-    if (alt && rows.includes(pos.row) && pos.tick >= range.start && pos.tick < range.end)
+    if (alt && hitRow && pos.tick >= range.start && pos.tick < range.end)
         return 'move';
     return null;
 }
@@ -510,6 +643,7 @@ svg.addEventListener('pointerdown', e => {
     menu.hidden = true;
     lastPaintTick = null;
     pointerPending = false;
+    svgRect = svg.getBoundingClientRect();
     const pos = point(e);
     if (e.button === 1 || space || mode === 'pan') {
         drag = { kind: 'pan', x: e.clientX, y: e.clientY, left: scroll.scrollLeft, top: scroll.scrollTop };
@@ -571,7 +705,7 @@ svg.addEventListener('pointerdown', e => {
             }
             else if (s.type === 'digital') {
                 const start = snapTick(pos.tick, snap);
-                const val = get<HTMLSelectElement>('level').value;
+                const val = levelSelect.value;
                 const value = (val === 'toggle' ? (valueAt(s.transitions, start) === '1' ? '0' : '1') : val) as LogicValue;
                 history.begin();
                 drag = { kind: 'paint', id: s.id, start, value, original: p() };
@@ -591,7 +725,7 @@ svg.addEventListener('pointerdown', e => {
 svg.addEventListener('pointermove', e => {
     const pos = point(e);
     pointerTick = snapTick(pos.tick, snap);
-    get('time-status').textContent = String(pointerTick / TICKS) + ' cycles';
+    timeStatusEl.textContent = String(pointerTick / TICKS) + ' cycles';
     const hit = e.shiftKey ? null : selectionHit(pos, e.altKey);
     svg.classList.toggle('fill-hover', hit === 'fill');
     svg.classList.toggle('move-hover', hit === 'move');
@@ -663,10 +797,11 @@ function finish(cancel = false) {
         }
         else if (range) {
             selected = range.id;
-            renderList();
+            syncListSelection();
             renderProps();
         }
         renderCanvas();
+        renderStatus();
         return;
     }
     if (kind === 'move' || kind === 'fill') {
@@ -685,18 +820,19 @@ function finish(cancel = false) {
             else
                 history.preview(moveBlock(current.original, current.source, current.last));
             history.commit();
+            autosave(p());
         }
         cursor = range?.start ?? null;
-        autosave(p());
         refresh();
         return;
     }
     if (kind !== 'pan') {
         if (cancel)
             history.cancel();
-        else
+        else {
             history.commit();
-        autosave(p());
+            autosave(p());
+        }
         refresh();
     }
 }
@@ -798,10 +934,10 @@ function repeatSelection(copies?: number) {
     get('repeat-info').textContent = 'Append copies of the ' + source.duration / TICKS + '-cycle interval across ' + source.rows.length + ' signal(s). Destination data will be replaced.';
     input.value = '4';
     dialog.returnValue = '';
-    dialog.onclose = () => {
-        if (dialog.returnValue === 'ok')
+    bindModal(dialog, ok => {
+        if (ok)
             repeat(Number(input.value));
-    };
+    });
     dialog.showModal();
     input.select();
 }
@@ -811,6 +947,7 @@ function deleteSelection() {
         apply(eraseBlock(p(), range));
         range = null;
         renderCanvas();
+        renderStatus();
     }
     else if (selected)
         remove(selected);
@@ -837,8 +974,8 @@ function timeDialog(operation: 'insert' | 'delete' = 'insert', at = range?.start
     len.value = String(range ? (range.end - range.start) / TICKS : 1);
     op.value = operation;
     dialog.returnValue = '';
-    dialog.onclose = () => {
-        if (dialog.returnValue !== 'ok')
+    bindModal(dialog, ok => {
+        if (!ok)
             return;
         try {
             const a = Number(start.value) * TICKS, n = Number(len.value) * TICKS;
@@ -850,7 +987,7 @@ function timeDialog(operation: 'insert' | 'delete' = 'insert', at = range?.start
         catch (error) {
             toast(error instanceof Error ? error.message : 'Invalid time range');
         }
-    };
+    });
     dialog.showModal();
     len.select();
 }
@@ -858,8 +995,8 @@ function importPorts() {
     const dialog = get<HTMLDialogElement>('ports-dialog'), input = get<HTMLTextAreaElement>('ports-text');
     input.value = '';
     dialog.returnValue = '';
-    dialog.onclose = () => {
-        if (dialog.returnValue !== 'ok')
+    bindModal(dialog, ok => {
+        if (!ok)
             return;
         const signals = makePorts(input.value, p().signals);
         if (!signals.length) {
@@ -872,19 +1009,20 @@ function importPorts() {
         cursor = null;
         apply({ ...p(), signals: [...p().signals, ...signals] });
         toast('Added ' + signals.length + ' signals');
-    };
+    });
     dialog.showModal();
     input.focus();
 }
 axis.addEventListener('pointermove', e => {
     pointerTick = Math.min(p().duration, snapTick(timeAt(e.clientX - axis.getBoundingClientRect().left, scroll.scrollLeft, scale), snap));
-    get('time-status').textContent = String(pointerTick / TICKS) + ' cycles';
+    timeStatusEl.textContent = String(pointerTick / TICKS) + ' cycles';
     renderGuide();
 });
 axis.addEventListener('click', e => {
     cursor = Math.min(p().duration, snapTick(timeAt(e.clientX - axis.getBoundingClientRect().left, scroll.scrollLeft, scale), snap));
     range = null;
     renderCanvas();
+    renderStatus();
 });
 axis.addEventListener('pointerleave', () => {
     pointerTick = null;
@@ -915,6 +1053,7 @@ svg.addEventListener('contextmenu', e => {
         range = null;
         cursor = tick;
         renderCanvas();
+        renderStatus();
     }
     if (rangeClip && blockTargets(p(), s.id, rangeClip))
         actions.push(['Paste interval here', () => {
@@ -953,7 +1092,7 @@ svg.addEventListener('contextmenu', e => {
         }], ['Duplicate signal', () => duplicate(s)], ['Delete signal', () => remove(s.id)]);
     showMenu(e.clientX, e.clientY, actions);
 });
-scroll.addEventListener('scroll', renderCanvas);
+scroll.addEventListener('scroll', scheduleRenderCanvas, { passive: true });
 scroll.addEventListener('wheel', e => {
     if (e.ctrlKey) {
         e.preventDefault();
@@ -1079,7 +1218,8 @@ click('fit', () => {
 });
 function properties() {
     get('workspace').classList.toggle('no-properties');
-    requestAnimationFrame(renderCanvas);
+    svgRect = null;
+    scheduleRenderCanvas();
 }
 click('properties-toggle', properties);
 click('close-properties', properties);
@@ -1182,6 +1322,7 @@ document.addEventListener('keydown', e => {
         range = null;
         cursor = null;
         renderCanvas();
+        renderStatus();
     }
 });
 document.addEventListener('keyup', e => {
@@ -1192,7 +1333,13 @@ window.addEventListener('blur', () => {
     space = false;
     finish(true);
 });
-new ResizeObserver(renderCanvas).observe(scroll);
+window.addEventListener('resize', () => {
+    svgRect = null;
+});
+new ResizeObserver(() => {
+    svgRect = null;
+    scheduleRenderCanvas();
+}).observe(scroll);
 modeSet('draw');
 selected = p().signals.find(s => s.type === 'digital')?.id ?? null;
 refresh();

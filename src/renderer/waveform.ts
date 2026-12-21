@@ -20,11 +20,14 @@ export function wave(s: Signal, y: number, from: number, to: number, scale: numb
         let d = s.periodic && from === 0 && before !== now ? 'M 0 ' + level(before) + ' V ' + level(now) : 'M 0 ' + level(now);
         let k = Math.floor((from - s.phase) / s.period);
         if (!s.periodic) k = Math.max(0, k);
+        const initLevel = level(s.initial), altLevel = level(s.initial === '1' ? '0' : '1');
         const a = s.initial === '1' ? s.high : s.period - s.high;
-        for (; s.phase + k * s.period <= to; k++) {
-            for (const t of [s.phase + k * s.period, s.phase + k * s.period + a])
-                if (t > from && t < to)
-                    d += ' H ' + x(t) + ' V ' + level(clockValue(s, t));
+        for (let t1 = s.phase + k * s.period; t1 <= to; t1 += s.period) {
+            if (t1 > from && t1 < to)
+                d += ' H ' + x(t1) + ' V ' + initLevel;
+            const t2 = t1 + a;
+            if (t2 > from && t2 < to)
+                d += ' H ' + x(t2) + ' V ' + altLevel;
         }
         return path(d + ' H ' + x(to), 'wave clock');
     }
@@ -39,13 +42,23 @@ export function wave(s: Signal, y: number, from: number, to: number, scale: numb
             const start = Math.max(from, t.time), end = Math.min(to, list[j + 1]?.time ?? to);
             if (end <= start)
                 continue;
-            const yy = level(t.value);
-            d += (d ? ' V ' : 'M ' + x(start) + ' ') + yy + ' H ' + x(end);
-            if (t.value === 'X' || t.value === 'Z')
-                result += '<rect class="unknown" x="' + x(start) + '" y="' + hi + '" width="' + (x(end) - x(start)) + '" height="' + (lo - hi) + '"/><text class="bus-label" x="' + (x(start) + x(end)) / 2 + '" y="' + (mid + 4) + '">' + t.value + '</text>';
+            const xs = x(start), xe = x(end), yy = level(t.value);
+            d += (d ? ' V ' : 'M ' + xs + ' ') + yy + ' H ' + xe;
+            if (t.value === 'X' || t.value === 'Z') {
+                result += '<rect class="unknown" x="' + xs + '" y="' + hi + '" width="' + (xe - xs) + '" height="' + (lo - hi) + '"/>';
+                if (xe - xs > 10)
+                    result += '<text class="bus-label" x="' + ((xs + xe) / 2) + '" y="' + (mid + 4) + '">' + t.value + '</text>';
+            }
         }
         return result + path(d, 'wave digital');
     }
+    let shapes = '', labels = '', denseL = -1, denseR = -1;
+    const flushDense = () => {
+        if (denseL >= 0) {
+            shapes += 'M ' + denseL + ' ' + hi + ' H ' + denseR + ' V ' + lo + ' H ' + denseL + ' Z ';
+            denseL = -1;
+        }
+    };
     for (let j = i; j < list.length; j++) {
         const t = list[j]!;
         if (t.time >= to)
@@ -53,16 +66,24 @@ export function wave(s: Signal, y: number, from: number, to: number, scale: numb
         const start = Math.max(from, t.time), end = Math.min(to, list[j + 1]?.time ?? to);
         if (end <= start)
             continue;
-        const l = x(start), r = x(end), bevel = Math.min(7, (r - l) / 2);
+        const l = x(start), r = x(end), w = r - l;
+        if (w < 2) {
+            if (denseL < 0) denseL = l;
+            denseR = r;
+            continue;
+        }
+        flushDense();
+        const bevel = Math.min(7, w / 2);
         const left = t.time < from ? 0 : bevel, right = (list[j + 1]?.time ?? Infinity) > to ? 0 : bevel;
-        result += '<path class="bus-shape" d="M ' + l + ' ' + mid + ' L ' + (l + left) + ' ' + hi + ' H ' + (r - right) + ' L ' + r + ' ' + mid + ' L ' + (r - right) + ' ' + lo + ' H ' + (l + left) + ' Z"/>';
-        if (r - l > 20) {
-            const max = Math.max(1, Math.floor((r - l - 12) / 7));
+        shapes += 'M ' + l + ' ' + mid + ' L ' + (l + left) + ' ' + hi + ' H ' + (r - right) + ' L ' + r + ' ' + mid + ' L ' + (r - right) + ' ' + lo + ' H ' + (l + left) + ' Z ';
+        if (w > 20) {
+            const max = Math.max(1, Math.floor((w - 12) / 7));
             const label = t.value.length > max ? t.value.slice(0, Math.max(0, max - 1)) + '…' : t.value;
-            result += '<text class="bus-label" x="' + ((l + r) / 2) + '" y="' + (mid + 4) + '">' + esc(label) + '</text>';
+            labels += '<text class="bus-label" x="' + ((l + r) / 2) + '" y="' + (mid + 4) + '">' + esc(label) + '</text>';
         }
     }
-    return result;
+    flushDense();
+    return (shapes ? path(shapes, 'bus-shape') : '') + labels;
 }
 export function grid(from: number, to: number, scale: number, height: number): {
     paths: string;
@@ -86,23 +107,31 @@ export function grid(from: number, to: number, scale: number, height: number): {
 }
 export function renderViewport(project: Project, from: number, to: number, scale: number, top: number, height: number, selected: string | null, showGrid = true): string {
     const first = Math.max(0, Math.floor(top / ROW)), last = Math.min(project.signals.length, Math.ceil((top + height) / ROW));
-    let out = '';
-    if (showGrid)
-        out += grid(from, to, scale, height).paths;
+    const width = xWidth(from, to, scale);
+    let out = showGrid ? grid(from, to, scale, height).paths : '';
+    let dividers = '';
     for (let i = first; i < last; i++) {
         const s = project.signals[i]!, y = i * ROW - top;
         if (s.id === selected)
-            out += '<rect class="selected-wave" x="0" y="' + y + '" width="' + xWidth(from, to, scale) + '" height="' + ROW + '"/>';
-        out += path('M 0 ' + (y + ROW) + ' H ' + xWidth(from, to, scale), 'row-divider') + wave(s, y, from, to, scale);
+            out += '<rect class="selected-wave" x="0" y="' + y + '" width="' + width + '" height="' + ROW + '"/>';
+        dividers += 'M 0 ' + (y + ROW) + ' H ' + width + ' ';
+        out += wave(s, y, from, to, scale);
     }
-    return out;
+    return dividers ? out + path(dividers, 'row-divider') : out;
 }
 const xWidth = (from: number, to: number, scale: number) => f((to - from) * scale);
 export function renderEditOverlay(project: Project, from: number, to: number, scale: number, top: number, height: number, selected: string | null, range: WaveRange | null, cursor: number | null, controls = true, edgeControls = true): string {
     const x = (t: number) => f((t - from) * scale);
     let out = '';
-    const ids = range?.ids ?? (range ? [range.id] : []);
-    const rows = project.signals.map((s, i) => ({ s, i })).filter(({ s }) => ids.includes(s.id) && s.type !== 'clock');
+    const idSet = range ? new Set(range.ids ?? [range.id]) : null;
+    const rows: { s: Signal; i: number }[] = [];
+    if (idSet) {
+        for (let i = 0; i < project.signals.length; i++) {
+            const s = project.signals[i]!;
+            if (idSet.has(s.id) && s.type !== 'clock')
+                rows.push({ s, i });
+        }
+    }
     if (range && rows.length && range.end > from && range.start < to) {
         const a = x(Math.max(from, range.start)), b = x(Math.min(to, range.end));
         for (const { i } of rows) {

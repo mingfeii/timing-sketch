@@ -1,4 +1,4 @@
-import { copyRange, pasteRange, repeatRange, clearRange, expand, updateSignal, setRange, valueAt, normalize, type LogicValue, type Transition, type WaveClip, type Project, type Signal } from '../core/model.js';
+import { copyRange, pasteRange, repeatRange, clearRange, expand, updateSignal, setRange, indexAt, valueAt, normalize, type LogicValue, type Transition, type WaveClip, type Project, type Signal } from '../core/model.js';
 import { transformMarkers } from '../core/markers.js';
 export interface WaveRange {
     id: string;
@@ -91,9 +91,10 @@ export function pasteBlock(project: Project, id: string, start: number, clip: Bl
         throw new Error('Destination rows must match the selected Digital / Bus types');
     if (!Number.isInteger(copies) || copies < 1 || copies > 10000 || clip.rows.reduce((n, r) => n + r.source.clip.transitions.length, 0) * copies > 200000)
         throw new Error('Repeat range is too large or invalid');
+    const targetIndex = new Map(targets.map((tid, idx) => [tid, idx]));
     const signals = project.signals.map(s => {
-        const i = targets.indexOf(s.id);
-        if (i < 0)
+        const i = targetIndex.get(s.id);
+        if (i === undefined)
             return s;
         const source = clip.rows[i]!.source;
         if (s.type === 'digital' && source.type === 'digital')
@@ -132,11 +133,19 @@ export function setBlockLevel(project: Project, range: WaveRange, value: LogicVa
 }
 function insertTime<V extends string>(list: readonly Transition<V>[], start: number, length: number): Transition<V>[] {
     const hold = valueAt(list, Math.max(0, start - 1));
-    return normalize([...list.filter(t => t.time < start), { time: start, value: hold }, ...list.filter(t => t.time >= start).map(t => ({ ...t, time: t.time + length }))]);
+    const idx = indexAt(list, start);
+    const split = list[idx]!.time < start ? idx + 1 : idx;
+    const suffix = list.slice(split).map(t => ({ ...t, time: t.time + length }));
+    return normalize([...list.slice(0, split), { time: start, value: hold }, ...suffix]);
 }
 function deleteTime<V extends string>(list: readonly Transition<V>[], start: number, length: number): Transition<V>[] {
     const end = start + length;
-    return normalize([...list.filter(t => t.time < start), { ...list.find(t => t.time === end), time: start, value: valueAt(list, end) }, ...list.filter(t => t.time > end).map(t => ({ ...t, time: t.time - length }))]);
+    const left = indexAt(list, start), right = indexAt(list, end);
+    const split = list[left]!.time < start ? left + 1 : left;
+    const restore = list[right]!;
+    const join: Transition<V> = { ...(restore.time === end ? restore : {}), time: start, value: restore.value };
+    const suffix = list.slice(right + 1).map(t => ({ ...t, time: t.time - length }));
+    return normalize([...list.slice(0, split), join, ...suffix]);
 }
 export function editTime(project: Project, start: number, length: number, operation: 'insert' | 'delete'): Project {
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(length) || start < 0 || length < 1 || start > project.duration || !Number.isSafeInteger(project.duration + length))

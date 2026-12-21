@@ -119,23 +119,41 @@ export interface WaveClip<V extends string> {
 export function copyRange<V extends string>(list: readonly Transition<V>[], start: number, end: number): WaveClip<V> {
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start)
         throw new Error('Invalid range');
-    return { duration: end - start, transitions: [{ ...list[indexAt(list, start)], time: 0, value: valueAt(list, start) }, ...list.filter(t => t.time > start && t.time < end).map(t => ({ ...t, time: t.time - start }))] };
+    const first = indexAt(list, start);
+    const transitions: Transition<V>[] = [{ ...list[first]!, time: 0, value: list[first]!.value }];
+    for (let i = first + 1; i < list.length; i++) {
+        const t = list[i]!;
+        if (t.time >= end)
+            break;
+        transitions.push({ ...t, time: t.time - start });
+    }
+    return { duration: end - start, transitions };
 }
 export function pasteRange<V extends string>(list: readonly Transition<V>[], start: number, clip: WaveClip<V>): Transition<V>[] {
     const end = start + clip.duration;
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start)
         throw new Error('Invalid range');
-    return normalize([...list.filter(t => t.time < start), ...clip.transitions.map(t => ({ ...t, time: start + t.time })), { ...(clip.transitions.some(t => t.boundary) ? {boundary: true as const} : {}), ...list.find(t => t.time === end), time: end, value: valueAt(list, end) }, ...list.filter(t => t.time > end)]);
+    const left = indexAt(list, start), right = indexAt(list, end);
+    const prefix = list.slice(0, list[left]!.time < start ? left + 1 : left);
+    const restore = list[right]!;
+    const hasBoundary = clip.transitions.some(t => t.boundary);
+    const join: Transition<V> = { ...(hasBoundary ? { boundary: true as const } : {}), ...(restore.time === end ? restore : {}), time: end, value: restore.value };
+    return normalize([...prefix, ...clip.transitions.map(t => ({ ...t, time: start + t.time })), join, ...list.slice(right + 1)]);
 }
 export function repeatRange<V extends string>(list: readonly Transition<V>[], start: number, clip: WaveClip<V>, copies: number): Transition<V>[] {
     const end = start + clip.duration * copies;
     if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(end) || !Number.isInteger(copies) || copies < 1 || copies > 10000 || clip.transitions.length * copies > 200000 || end <= start)
         throw new Error('Repeat range is too large or invalid');
+    const left = indexAt(list, start), right = indexAt(list, end);
+    const prefix = list.slice(0, list[left]!.time < start ? left + 1 : left);
+    const restore = list[right]!;
+    const hasBoundary = clip.transitions.some(t => t.boundary);
+    const join: Transition<V> = { ...(hasBoundary ? { boundary: true as const } : {}), ...(restore.time === end ? restore : {}), time: end, value: restore.value };
     const repeated: Transition<V>[] = [];
     for (let i = 0; i < copies; i++)
         for (const t of clip.transitions)
             repeated.push({ ...t, time: start + i * clip.duration + t.time });
-    return normalize([...list.filter(t => t.time < start), ...repeated, { ...(clip.transitions.some(t => t.boundary) ? {boundary: true as const} : {}), ...list.find(t => t.time === end), time: end, value: valueAt(list, end) }, ...list.filter(t => t.time > end)]);
+    return normalize([...prefix, ...repeated, join, ...list.slice(right + 1)]);
 }
 export function clearRange<V extends string>(list: readonly Transition<V>[], start: number, end: number): Transition<V>[] {
     return setRange(list, start, end, valueAt(list, start === 0 ? end : start - 1));

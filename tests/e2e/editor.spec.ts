@@ -275,4 +275,15 @@ test('clock phase and whole-row shift; bus fill dialog supports half-cycle seque
     await waveNode!.evaluate(el=>el.setAttribute('data-test-static','yes'));
     await page.mouse.move(box.x+300,box.y+100);
     await expect(wave.locator('[data-layer="waves"] .wave').first()).toHaveAttribute('data-test-static','yes');
+    const rowNode=await page.locator('.signal-row').first().elementHandle();
+    await rowNode!.evaluate(el=>el.setAttribute('data-row-static','yes'));
+    await page.locator('.signal-row').nth(3).click();
+    await expect(wave.locator('[data-layer="waves"] .wave').first()).toHaveAttribute('data-test-static','yes');
+    await expect(page.locator('.signal-row').first()).toHaveAttribute('data-row-static','yes');
+    await page.locator('#draw').click();
+    await page.mouse.move(box.x+84,box.y+2*64+32);
+    await page.mouse.down();
+    await page.mouse.move(box.x+160,box.y+2*64+32,{steps:4});
+    await page.mouse.up();
+    await expect(wave.locator('[data-layer="waves"] .wave').first()).toHaveAttribute('data-test-static','yes');
 });

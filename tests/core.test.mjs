@@ -465,3 +465,23 @@ test('optimized range paint matches normalization for sparse and explicit word b
         assert.deepEqual(setRange(source,start,end,'B'),expected);
     }
 });
+
+test('bus renderer merges segments into one path and collapses dense runs', () => {
+    const p = sample();
+    const html = renderViewport(p, 0, p.duration, 4, 4 * 64, 64, null, false);
+    assert.equal((html.match(/class="bus-shape"/g) || []).length, 1);
+    const denseBus = { ...p.signals[4], transitions: Array.from({ length: 64 }, (_, i) => ({ time: i * 2, value: 'D' + i })) };
+    const dense = { ...p, signals: p.signals.map((s, i) => i === 4 ? denseBus : s) };
+    const zoomedOut = renderViewport(dense, 0, 128, 0.5, 4 * 64, 64, null, false);
+    assert.equal((zoomedOut.match(/class="bus-shape"/g) || []).length, 1);
+    assert.equal((zoomedOut.match(/ Z /g) || []).length, 1);
+});
+
+test('history structural diff skips no-op commits and records real edits', () => {
+    const p = sample();
+    const h = new History(p);
+    h.apply({ ...p, signals: p.signals.map(s => s.type === 'clock' ? { ...s } : { ...s, transitions: s.transitions.map(t => ({ ...t })) }) });
+    assert.equal(h.canUndo, false);
+    h.apply({ ...p, signals: p.signals.map((s, i) => i === 2 && s.type === 'digital' ? { ...s, transitions: setRange(s.transitions, 0, 16, '1') } : s) });
+    assert.equal(h.canUndo, true);
+});

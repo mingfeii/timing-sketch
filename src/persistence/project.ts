@@ -60,9 +60,13 @@ export function restore(): Project | null {
         return null;
     }
 }
+let lastSaved: Project | null = null;
 export function autosave(p: Project) {
+    if (p === lastSaved)
+        return;
     try {
         localStorage.setItem(KEY, JSON.stringify(p));
+        lastSaved = p;
     }
     catch { /* private mode or quota */
     }
