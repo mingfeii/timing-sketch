@@ -1,0 +1,203 @@
+{
+  "version": 2,
+  "title": "SPI mode 0 - 8-bit transfer",
+  "duration": 176,
+  "signals": [
+    {
+      "id": "cs_n",
+      "name": "cs_n",
+      "type": "digital",
+      "transitions": [
+        {
+          "time": 0,
+          "value": "1"
+        },
+        {
+          "time": 16,
+          "value": "0"
+        },
+        {
+          "time": 152,
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "id": "sclk",
+      "name": "sclk",
+      "type": "digital",
+      "transitions": [
+        {
+          "time": 0,
+          "value": "0"
+        },
+        {
+          "time": 24,
+          "value": "1"
+        },
+        {
+          "time": 32,
+          "value": "0"
+        },
+        {
+          "time": 40,
+          "value": "1"
+        },
+        {
+          "time": 48,
+          "value": "0"
+        },
+        {
+          "time": 56,
+          "value": "1"
+        },
+        {
+          "time": 64,
+          "value": "0"
+        },
+        {
+          "time": 72,
+          "value": "1"
+        },
+        {
+          "time": 80,
+          "value": "0"
+        },
+        {
+          "time": 88,
+          "value": "1"
+        },
+        {
+          "time": 96,
+          "value": "0"
+        },
+        {
+          "time": 104,
+          "value": "1"
+        },
+        {
+          "time": 112,
+          "value": "0"
+        },
+        {
+          "time": 120,
+          "value": "1"
+        },
+        {
+          "time": 128,
+          "value": "0"
+        },
+        {
+          "time": 136,
+          "value": "1"
+        },
+        {
+          "time": 144,
+          "value": "0"
+        }
+      ]
+    },
+    {
+      "id": "mosi",
+      "name": "mosi",
+      "type": "digital",
+      "transitions": [
+        {
+          "time": 0,
+          "value": "0"
+        },
+        {
+          "time": 16,
+          "value": "1"
+        },
+        {
+          "time": 32,
+          "value": "0"
+        },
+        {
+          "time": 48,
+          "value": "1"
+        },
+        {
+          "time": 64,
+          "value": "0"
+        },
+        {
+          "time": 96,
+          "value": "1"
+        },
+        {
+          "time": 112,
+          "value": "0"
+        },
+        {
+          "time": 128,
+          "value": "1"
+        },
+        {
+          "time": 144,
+          "value": "0"
+        }
+      ]
+    },
+    {
+      "id": "miso",
+      "name": "miso",
+      "type": "digital",
+      "transitions": [
+        {
+          "time": 0,
+          "value": "0"
+        },
+        {
+          "time": 48,
+          "value": "1"
+        },
+        {
+          "time": 112,
+          "value": "0"
+        }
+      ]
+    },
+    {
+      "id": "tx_byte",
+      "name": "tx_byte",
+      "type": "bus",
+      "transitions": [
+        {
+          "time": 0,
+          "value": "IDLE"
+        },
+        {
+          "time": 16,
+          "value": "0xA5"
+        },
+        {
+          "time": 144,
+          "value": "IDLE"
+        }
+      ]
+    }
+  ],
+  "markers": [
+    {
+      "id": "sample-edge",
+      "label": "Sample first bit",
+      "type": "cursor",
+      "time": 24
+    },
+    {
+      "id": "transfer",
+      "label": "8 SCLK cycles",
+      "type": "arrow",
+      "start": 16,
+      "end": 144
+    },
+    {
+      "id": "mode",
+      "label": "CPOL=0, CPHA=0, MSB first",
+      "type": "note",
+      "time": 16
+    }
+  ]
+}

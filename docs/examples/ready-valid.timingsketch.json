@@ -1,0 +1,218 @@
+{
+  "version": 2,
+  "title": "Ready / Valid · Register slice",
+  "duration": 256,
+  "signals": [
+    {
+      "id": "clk",
+      "name": "clk",
+      "type": "clock",
+      "period": 16,
+      "high": 8,
+      "phase": 0,
+      "initial": "0"
+    },
+    {
+      "id": "rst_n",
+      "name": "rst_n",
+      "type": "digital",
+      "transitions": [
+        {
+          "time": 0,
+          "value": "0"
+        },
+        {
+          "time": 16,
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "id": "s_valid",
+      "name": "s_valid",
+      "type": "digital",
+      "transitions": [
+        {
+          "time": 0,
+          "value": "0"
+        },
+        {
+          "time": 32,
+          "value": "1"
+        },
+        {
+          "time": 144,
+          "value": "0"
+        },
+        {
+          "time": 160,
+          "value": "1"
+        },
+        {
+          "time": 192,
+          "value": "0"
+        }
+      ]
+    },
+    {
+      "id": "s_ready",
+      "name": "s_ready",
+      "type": "digital",
+      "transitions": [
+        {
+          "time": 0,
+          "value": "0"
+        },
+        {
+          "time": 16,
+          "value": "1"
+        },
+        {
+          "time": 80,
+          "value": "0"
+        },
+        {
+          "time": 128,
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "id": "s_data",
+      "name": "s_data",
+      "type": "bus",
+      "transitions": [
+        {
+          "time": 0,
+          "value": "—"
+        },
+        {
+          "time": 32,
+          "value": "D0"
+        },
+        {
+          "time": 48,
+          "value": "D1"
+        },
+        {
+          "time": 64,
+          "value": "D2"
+        },
+        {
+          "time": 80,
+          "value": "D3"
+        },
+        {
+          "time": 144,
+          "value": "—"
+        },
+        {
+          "time": 160,
+          "value": "D4"
+        },
+        {
+          "time": 176,
+          "value": "D5"
+        },
+        {
+          "time": 192,
+          "value": "—"
+        }
+      ]
+    },
+    {
+      "id": "m_valid",
+      "name": "m_valid",
+      "type": "digital",
+      "transitions": [
+        {
+          "time": 0,
+          "value": "0"
+        },
+        {
+          "time": 48,
+          "value": "1"
+        },
+        {
+          "time": 160,
+          "value": "0"
+        },
+        {
+          "time": 176,
+          "value": "1"
+        },
+        {
+          "time": 208,
+          "value": "0"
+        }
+      ]
+    },
+    {
+      "id": "m_ready",
+      "name": "m_ready",
+      "type": "digital",
+      "transitions": [
+        {
+          "time": 0,
+          "value": "0"
+        },
+        {
+          "time": 16,
+          "value": "1"
+        },
+        {
+          "time": 64,
+          "value": "0"
+        },
+        {
+          "time": 112,
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "id": "m_data",
+      "name": "m_data",
+      "type": "bus",
+      "transitions": [
+        {
+          "time": 0,
+          "value": "—"
+        },
+        {
+          "time": 48,
+          "value": "D0"
+        },
+        {
+          "time": 64,
+          "value": "D1"
+        },
+        {
+          "time": 128,
+          "value": "D2"
+        },
+        {
+          "time": 144,
+          "value": "D3"
+        },
+        {
+          "time": 160,
+          "value": "—"
+        },
+        {
+          "time": 176,
+          "value": "D4"
+        },
+        {
+          "time": 192,
+          "value": "D5"
+        },
+        {
+          "time": 208,
+          "value": "—"
+        }
+      ]
+    }
+  ],
+  "markers": []
+}
